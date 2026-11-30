@@ -106,6 +106,23 @@ static class QtBridgeTests
         check(artists["The Band"].AlbumCount == 1 && artists["The Band"].TrackCount == 2, "Album artists are credited with every track on their albums");
         check(artists["Guest Singer"].AlbumCount == 1 && artists["Guest Singer"].TrackCount == 1, "Track artists are credited with their own tracks and albums");
         check(db.GetArtists("guest").Single().Name == "Guest Singer", "Artist search still filters by name");
+
+        var emptyArtist = db.UpsertArtist("Empty Artist");
+        check(db.GetAlbumsForArtist(emptyArtist).Count == 0 && db.GetTracksForArtist(emptyArtist).Count == 0, "Artist with zero albums returns empty discography");
+        check(db.GetAlbumsForArtist(band).Count == 1, "Artist with one album returns single-item discography");
+
+        var prolific = db.UpsertArtist("Prolific Artist");
+        for (var i = 1; i <= 24; i++)
+        {
+            var title = $"Extended Collector Edition Volume {i:D2}: Complete Studio Sessions and Unreleased Recordings";
+            var year = i == 24 ? 0 : 1995 + i;
+            var folder = Path.Combine(temp, $"prolific-{i:D2}");
+            var albumId = db.UpsertAlbum(title, "Prolific Artist", year, null, folder);
+            db.UpsertTrack(new TrackInfo { Path = Path.Combine(folder, "1.flac"), Title = $"Song {i}", Artist = "Prolific Artist", Album = title, AlbumArtist = "Prolific Artist", Year = year, DurationSeconds = 180 }, prolific, albumId);
+        }
+        var prolificAlbums = db.GetAlbumsForArtist(prolific);
+        check(prolificAlbums.Count == 24 && prolificAlbums.Any(a => a.Year == 0) && prolificAlbums.Any(a => a.Name.Length > 70),
+            "Artist with many albums returns full discography without truncation");
     }
 
     static async Task ProtocolAsync(Action<bool, string> check)
@@ -143,6 +160,37 @@ static class QtBridgeTests
         await second.DisposeAsync();
         var exit = await first.StopAsync();
         check(exit == 0, "Bridge exits cleanly when the UI closes its input");
+
+        var artistDataDir = Path.Combine(temp, "artist-bridge-data");
+        long zeroId, oneId, manyId;
+        using (var db = new LibraryDb(Path.Combine(artistDataDir, "library.db")))
+        {
+            db.Initialize();
+            zeroId = db.UpsertArtist("Zero Albums");
+            oneId = db.UpsertArtist("Single Album");
+            var singleAlbum = db.UpsertAlbum("Debut Record", "Single Album", 2020, null, Path.Combine(temp, "single"));
+            db.UpsertTrack(new TrackInfo { Path = Path.Combine(temp, "single", "1.flac"), Title = "Track 1", Artist = "Single Album", Album = "Debut Record", AlbumArtist = "Single Album", Year = 2020, DurationSeconds = 210 }, oneId, singleAlbum);
+            manyId = db.UpsertArtist("Many Albums");
+            for (var i = 1; i <= 18; i++)
+            {
+                var albumName = $"Symphonic Anthology Part {i:D2}: Live at the Royal Concert Hall Deluxe Edition";
+                var year = i == 18 ? 0 : 2000 + i;
+                var dir = Path.Combine(temp, $"many-{i:D2}");
+                var albumId = db.UpsertAlbum(albumName, "Many Albums", year, null, dir);
+                db.UpsertTrack(new TrackInfo { Path = Path.Combine(dir, "1.flac"), Title = $"Piece {i}", Artist = "Many Albums", Album = albumName, AlbumArtist = "Many Albums", Year = year, DurationSeconds = 195 }, manyId, albumId);
+            }
+        }
+        await using var artistBridge = await BridgeProcess.StartAsync(artistDataDir);
+        var zeroReply = (await artistBridge.CallAsync("music.artist", new { id = zeroId })).GetProperty("result");
+        check(zeroReply.GetProperty("albums").GetArrayLength() == 0 && zeroReply.GetProperty("tracks").GetArrayLength() == 0,
+            "Bridge music.artist handles artists with zero albums");
+        var oneReply = (await artistBridge.CallAsync("music.artist", new { id = oneId })).GetProperty("result");
+        check(oneReply.GetProperty("albums").GetArrayLength() == 1 && oneReply.GetProperty("albums")[0].GetProperty("year").GetInt32() == 2020,
+            "Bridge music.artist returns single album with year metadata");
+        var manyReply = (await artistBridge.CallAsync("music.artist", new { id = manyId })).GetProperty("result");
+        var manyAlbums = manyReply.GetProperty("albums");
+        check(manyAlbums.GetArrayLength() == 18 && manyAlbums[0].GetProperty("year").GetInt32() == 2017 && manyAlbums[17].GetProperty("year").GetInt32() == 0,
+            "Bridge music.artist returns all albums ordered by year descending without pagination");
     }
 
     sealed class RecordingEngine : IMediaEngine

@@ -10,8 +10,11 @@ FocusScope {
     property bool circle: false
     property bool playable: true
     property bool selected: false
+    property int titleLines: 1
     signal open()
     signal play()
+
+    implicitHeight: cover.height + labels.anchors.topMargin + labels.implicitHeight
 
     Keys.onReturnPressed: open()
     Keys.onEnterPressed: open()
@@ -59,6 +62,7 @@ FocusScope {
         }
     }
     Column {
+        id: labels
         anchors { top: cover.bottom; topMargin: Theme.s(12); left: parent.left; right: parent.right }
         spacing: Theme.s(3)
         Text {
@@ -69,6 +73,8 @@ FocusScope {
             font.family: Theme.family
             font.pixelSize: Theme.body
             font.weight: Font.Medium
+            wrapMode: card.titleLines > 1 ? Text.Wrap : Text.NoWrap
+            maximumLineCount: card.titleLines
             elide: Text.ElideRight
         }
         Text {
@@ -84,7 +90,7 @@ FocusScope {
     MouseArea {
         id: area
         anchors { left: parent.left; right: parent.right; top: parent.top }
-        height: cover.height
+        height: cover.height + (card.titleLines > 1 ? labels.anchors.topMargin + labels.height : 0)
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         z: -1
