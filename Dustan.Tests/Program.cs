@@ -49,6 +49,7 @@ Check(TvSchedule.Now(channel with { Videos = [first with { DurationSeconds = dou
 
 var temp = Path.Combine(Path.GetTempPath(), "dustan-tests-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(temp);
+Environment.SetEnvironmentVariable("DUSTAN_DATA_DIR", Path.Combine(temp, "app-data"));
 try
 {
     var testAssembly = typeof(FakeMediaEngine).Assembly.Location;

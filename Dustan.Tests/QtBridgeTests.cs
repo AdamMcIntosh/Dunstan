@@ -3,6 +3,8 @@ using System.Text.Json;
 using Dustan.Bridge;
 using Dustan.Models;
 using Dustan.Services;
+using SixLabors.ImageSharp;
+using SixLabors.ImageSharp.PixelFormats;
 
 /// <summary>Checks for the Qt app's service layer: catalog grouping, new library APIs and the bridge protocol.</summary>
 static class QtBridgeTests
@@ -14,6 +16,7 @@ static class QtBridgeTests
         PlaybackOrder(check, temp);
         ArtistCredits(check, temp);
         BundledToolResolution(check, temp);
+        await ArtworkResizingAsync(check, temp);
         await ProtocolAsync(check);
         await BridgeProcessAsync(check, temp);
     }
@@ -183,6 +186,22 @@ static class QtBridgeTests
         {
             Environment.CurrentDirectory = originalCwd;
         }
+    }
+
+    static async Task ArtworkResizingAsync(Action<bool, string> check, string temp)
+    {
+        var albumDir = Path.Combine(temp, "artwork-album");
+        Directory.CreateDirectory(albumDir);
+        using (var large = new Image<Rgba32>(1600, 800, new Rgba32(40, 80, 160)))
+        {
+            await large.SaveAsPngAsync(Path.Combine(albumDir, "cover.png"));
+        }
+
+        var key = ArtworkCache.AlbumKey("Test Artist", "Wide Cover", albumDir);
+        var thumbPath = await ArtworkCache.EnsureThumbnailAsync(key, null, albumDir, CancellationToken.None);
+        check(thumbPath is not null && File.Exists(thumbPath), "ImageSharp generates JPEG artwork thumbnail from folder PNG");
+        var info = Image.Identify(thumbPath!);
+        check(info.Width == 256 && info.Height == 128, "ImageSharp resizes oversized artwork proportionally to 256px max edge");
     }
 
     static async Task ProtocolAsync(Action<bool, string> check)
