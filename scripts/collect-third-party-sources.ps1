@@ -5,7 +5,7 @@
   (Dustan-<version>-third-party-sources.zip), containing:
     - Dustan's complete matching repository source tree (dustan-<version>-src.tar.gz)
     - Offline reproducible build instructions (BUILD-FROM-SOURCE.md)
-    - All 45 SHA-256-pinned direct and transitive static dependency source archives
+    - All 47 SHA-256-pinned direct and transitive static dependency source archives
       defined in scripts/dependencies-windows.json
     - Full GPL/LGPL/MIT/OFL license texts and third-party notices
     - SHA256SUMS.txt covering every packaged source artifact
@@ -43,13 +43,20 @@ $dustanStage = Join-Path $dustanStageParent "dustan-$Version"
 if (Test-Path $dustanStageParent) { Remove-Item -Recurse -Force $dustanStageParent }
 New-Item -ItemType Directory -Force $dustanStage | Out-Null
 
-$excludeTop = @(".git", ".vs", ".idea", "artifacts", "deps", "bin", "obj")
-foreach ($item in Get-ChildItem $repoRoot -Force) {
-    if ($excludeTop -contains $item.Name) { continue }
-    Copy-Item -Recurse -Force $item.FullName (Join-Path $dustanStage $item.Name)
-}
-Get-ChildItem $dustanStage -Recurse -Directory -Include "bin","obj","build" -ErrorAction SilentlyContinue |
-    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+$tempRawTar = Join-Path $dustanStageParent "raw.tar"
+& tar.exe -cf $tempRawTar `
+    --exclude=".git" `
+    --exclude=".vs" `
+    --exclude=".idea" `
+    --exclude="artifacts" `
+    --exclude="deps" `
+    --exclude="bin" `
+    --exclude="obj" `
+    --exclude="build" `
+    -C $repoRoot .
+if ($LASTEXITCODE -ne 0) { throw "Failed archiving Dustan source tree" }
+& tar.exe -xf $tempRawTar -C $dustanStage
+Remove-Item -Force $tempRawTar
 
 $dustanTarGz = Join-Path $workDir "dustan-$Version-src.tar.gz"
 & tar.exe -czf $dustanTarGz -C $dustanStageParent "dustan-$Version"
@@ -175,7 +182,13 @@ $checksumLines | Set-Content -Encoding ASCII (Join-Path $workDir "SHA256SUMS.txt
 
 $zipPath = Join-Path $outFull "Dustan-$Version-third-party-sources.zip"
 if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
-Compress-Archive -Path "$workDir\*" -DestinationPath $zipPath
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::CreateFromDirectory(
+    $workDir,
+    $zipPath,
+    [System.IO.Compression.CompressionLevel]::NoCompression,
+    $false
+)
 Remove-Item -Recurse -Force $workDir
 
 if (-not (Test-Path $zipPath) -or (Get-Item $zipPath).Length -lt 1024) {

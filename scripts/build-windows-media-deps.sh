@@ -7,7 +7,7 @@
 #
 # Every direct and statically linked library is built from an exact release/commit
 # source tarball verified against a pinned SHA-256 digest before extraction.
-# Supports --offline when all 21 tarballs are pre-populated in --source-dir.
+# Supports --offline when all 22 tarballs are pre-populated in --source-dir.
 #
 # Host environment: Ubuntu 24.04 LTS (or WSL2 Ubuntu 24.04) with:
 #   gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix binutils-mingw-w64-x86-64
@@ -65,9 +65,9 @@ export PKG_CONFIG="pkg-config"
 export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig:$PREFIX/share/pkgconfig"
 export PKG_CONFIG_PATH="$PKG_CONFIG_LIBDIR"
 COMMON_CFLAGS="-O2 -pipe -D_WIN32_WINNT=0x0A00 -ffunction-sections -fdata-sections"
-COMMON_LDFLAGS="-Wl,--gc-sections -static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic"
+COMMON_LDFLAGS="-static -Wl,--gc-sections -static-libgcc -static-libstdc++"
 
-# ---- 1. Pinned source tarball manifest (21 exact archives) -------------------
+# ---- 1. Pinned source tarball manifest (22 exact archives) -------------------
 declare -a SPECS=(
     "zlib-1.3.1.tar.xz|38ef96b8dfe510d42707d9c781877914792541133e1870841463bfa73f883e32|https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.xz"
     "libiconv-1.18.tar.gz|3b08f5f4f9b4eb82f151a7040bfd6fe6c6fb922efe4b1659c66ea933276965e8|https://ftpmirror.gnu.org/gnu/libiconv/libiconv-1.18.tar.gz"
@@ -110,7 +110,7 @@ for entry in "${SPECS[@]}"; do
         exit 1
     fi
 done
-echo "All 21 source tarballs verified against pinned SHA-256 hashes."
+echo "All 22 source tarballs verified against pinned SHA-256 hashes."
 
 # ---- 2. Cross-compilation definitions (Meson & CMake) ------------------------
 MESON_CROSS="$WORK_DIR/meson-mingw64.ini"
@@ -126,10 +126,10 @@ pkg-config = 'pkg-config'
 cmake = 'cmake'
 
 [built-in options]
-c_args = ['-O2', '-D_WIN32_WINNT=0x0A00', '-ffunction-sections', '-fdata-sections']
-cpp_args = ['-O2', '-D_WIN32_WINNT=0x0A00', '-ffunction-sections', '-fdata-sections']
-c_link_args = ['-Wl,--gc-sections', '-static-libgcc', '-static-libstdc++', '-Wl,-Bstatic', '-lwinpthread', '-Wl,-Bdynamic']
-cpp_link_args = ['-Wl,--gc-sections', '-static-libgcc', '-static-libstdc++', '-Wl,-Bstatic', '-lwinpthread', '-Wl,-Bdynamic']
+c_args = ['-O2', '-D_WIN32_WINNT=0x0A00', '-ffunction-sections', '-fdata-sections', '-I$PREFIX/include', '-B$PREFIX/lib/']
+cpp_args = ['-O2', '-D_WIN32_WINNT=0x0A00', '-ffunction-sections', '-fdata-sections', '-I$PREFIX/include', '-B$PREFIX/lib/']
+c_link_args = ['-static', '-L$PREFIX/lib', '-Wl,--gc-sections', '-static-libgcc', '-static-libstdc++']
+cpp_link_args = ['-static', '-L$PREFIX/lib', '-Wl,--gc-sections', '-static-libgcc', '-static-libstdc++']
 
 [properties]
 needs_exe_wrapper = true
@@ -401,6 +401,8 @@ build_ffmpeg() {
 
 build_mpv() {
     local s; s="$(unpack_clean mpv mpv-v0.42.0.tar.gz)"
+    # mpv v0.42.0 vf_d3d11vpp.c (d3d-hwaccel) references helpers in video/out/gpu/d3d11_helpers.c
+    sed -i "s/if features\['d3d11'\] or features\['egl-angle-win32'\]/if win32 or features['d3d11'] or features['egl-angle-win32']/" "$s/meson.build"
     rm -rf "$WORK_DIR/build/mpv"
     meson setup "$WORK_DIR/build/mpv" "$s" --cross-file="$MESON_CROSS" --prefix="$PREFIX" \
         --buildtype=release \
@@ -466,6 +468,15 @@ cp -f "$PREFIX/bin/ffprobe.exe" "$FFMPEG_OUT/ffprobe.exe"
 cp -f "$WORK_DIR/src/ffmpeg/COPYING.GPLv3" "$FFMPEG_OUT/FFmpeg-LICENSE.txt"
 
 "${TARGET}-strip" --strip-unneeded "$MPV_OUT/libmpv-2.dll" "$FFMPEG_OUT/ffmpeg.exe" "$FFMPEG_OUT/ffprobe.exe"
+
+for bin in "$MPV_OUT/libmpv-2.dll" "$FFMPEG_OUT/ffmpeg.exe" "$FFMPEG_OUT/ffprobe.exe"; do
+    bad_deps="$("${TARGET}-objdump" -p "$bin" | grep 'DLL Name:' | grep -iE 'libwinpthread|libgcc|libstdc\+\+|libatomic|libssp|vulkan-1' || true)"
+    if [[ -n "$bad_deps" ]]; then
+        echo "ERROR: Forbidden non-OS DLL dependency in $bin:" >&2
+        echo "$bad_deps" >&2
+        exit 1
+    fi
+done
 
 GCC_VER="$("$CC_BIN" --version | head -n 1)"
 MESON_VER="$(meson --version)"

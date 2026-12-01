@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   SPDX-License-Identifier: GPL-3.0-or-later
   Verifies the Dustan Windows deployment stage and (unless -StageOnly is passed)
@@ -114,6 +114,8 @@ $ffVerOut = (& (Join-Path $stageFull "ffmpeg.exe") -version | Select-Object -Fir
 Assert-True ($ffVerOut -match 'dustan-repro') `
     "Staged ffmpeg.exe originates from reproducible build-windows-media-deps.sh ($ffVerOut)"
 
+Assert-True (-not (Test-Path (Join-Path $stageFull "bridge\libvlc\win-x86"))) `
+    "Unused 32-bit bridge\libvlc\win-x86 directory is absent from staged payload"
 $vlcPluginsRoot = Join-Path $stageFull "bridge\libvlc\win-x64\plugins"
 $vlcPluginDlls = Get-ChildItem $vlcPluginsRoot -Recurse -Filter "*.dll"
 $vlcJars = Get-ChildItem $vlcPluginsRoot -Recurse -Filter "*.jar"
@@ -165,7 +167,8 @@ $osInboxDlls = [System.Collections.Generic.HashSet[string]]::new([System.StringC
     "COMCTL32.dll","ucrtbase.dll","msvcrt.dll","POWRPROF.dll","PROPSYS.dll","oleacc.dll",
     "mscoree.dll","MFPlat.DLL","ksuser.dll","DSOUND.dll","HID.DLL","FontSub.dll","DBGHELP.dll",
     "WINTRUST.dll","AUTHZ.dll","Cabinet.dll","PSAPI.DLL","MSWSOCK.dll","CRYPTBASE.dll",
-    "SspiCli.dll","DEVOBJ.dll","WINNSI.DLL","NSI.dll","profapi.dll","TextShaping.dll"
+    "SspiCli.dll","DEVOBJ.dll","WINNSI.DLL","NSI.dll","profapi.dll","TextShaping.dll",
+    "imagehlp.dll"
 ) | ForEach-Object { [void]$osInboxDlls.Add($_) }
 
 if ($dumpbinExe) {
@@ -320,7 +323,7 @@ try {
     $srtFile = Join-Path $mediaDir "Show Name - S01E01 - Été Pilot.srt"
     @"
 1
-00:00:00,500 --> 00:00:15,000
+00:00:00,500 --> 00:00:23,000
 Bonjour Dustan subtitle verification line.
 "@ | Set-Content -Encoding UTF8 $srtFile
 
@@ -328,9 +331,9 @@ Bonjour Dustan subtitle verification line.
     $sampleVideo2 = Join-Path $mediaDir "Show Name - S01E02 - Deuxième Épisode.mp4"
     $vid1Args = @(
         "-hide_banner","-loglevel","error",
-        "-f","lavfi","-i","testsrc=duration=16:size=640x360:rate=24",
-        "-f","lavfi","-i","sine=frequency=440:duration=16",
-        "-f","lavfi","-i","sine=frequency=660:duration=16",
+        "-f","lavfi","-i","testsrc=duration=24:size=640x360:rate=24",
+        "-f","lavfi","-i","sine=frequency=440:duration=24",
+        "-f","lavfi","-i","sine=frequency=660:duration=24",
         "-i",$srtFile,
         "-map","0:v:0","-map","1:a:0","-map","2:a:0","-map","3:s:0",
         "-c:v","libx264","-preset","ultrafast","-pix_fmt","yuv420p",
@@ -344,8 +347,8 @@ Bonjour Dustan subtitle verification line.
 
     $vid2Args = @(
         "-hide_banner","-loglevel","error",
-        "-f","lavfi","-i","testsrc=duration=16:size=640x360:rate=24",
-        "-f","lavfi","-i","sine=frequency=523:duration=16",
+        "-f","lavfi","-i","testsrc=duration=24:size=640x360:rate=24",
+        "-f","lavfi","-i","sine=frequency=523:duration=24",
         "-c:v","libx264","-preset","ultrafast","-pix_fmt","yuv420p","-c:a","aac",
         "-y",$sampleVideo2
     )
@@ -455,14 +458,18 @@ Bonjour Dustan subtitle verification line.
             "Bundled ffprobe.exe scanned Unicode video paths and extracted valid durations (count=$($scanDone.count), unknown=$($scanDone.unknown))"
 
         $sourcesReply = Send-BridgeRpc -Id 7 -Method "tv.sources"
-        $firstShowKey = $sourcesReply.result[0].key
-        $tvCreateReply = Send-BridgeRpc -Id 8 -Method "tv.create" -Params @{ name = "Dustan Test TV"; units = @($firstShowKey); shuffle = $false }
+        $firstUnitKey = $sourcesReply.result[0].seasons[0].key
+        $tvCreateReply = Send-BridgeRpc -Id 8 -Method "tv.create" -Params @{ name = "Dustan Test TV"; units = @($firstUnitKey); shuffle = $false }
         Assert-True (-not $tvCreateReply.PSObject.Properties["error"] -and [bool]$tvCreateReply.result.id) `
             "Created persistent Live TV channel from scanned show ($($tvCreateReply.result.id))"
 
         $tvGuideReply = Send-BridgeRpc -Id 9 -Method "tv.guide" -Params @{ hours = 2 }
-        Assert-True ($tvGuideReply.result.channels.Count -eq 1 -and $null -ne $tvGuideReply.result.channels[0].now) `
-            "Live TV guide computed active scheduled programme ($($tvGuideReply.result.channels[0].now.title))"
+        Assert-True ($tvGuideReply.result.channels.Count -eq 1 -and $tvGuideReply.result.channels[0].programmes.Count -gt 0) `
+            "Live TV guide computed active scheduled lineup ($($tvGuideReply.result.channels[0].programmes.Count) slots)"
+
+        $tvTuneReply = Send-BridgeRpc -Id 10 -Method "tv.tune" -Params @{ id = $tvCreateReply.result.id }
+        Assert-True (-not $tvTuneReply.PSObject.Properties["error"] -and [bool]$tvTuneReply.result.programme.path) `
+            "Live TV tune resolved active mid-episode stream ($($tvTuneReply.result.programme.title) @ $($tvTuneReply.result.programme.elapsed)s)"
 
         $stdin.Close()
         $null = $bridge.WaitForExit(10000)

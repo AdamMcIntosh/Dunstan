@@ -204,9 +204,16 @@ foreach ($file in Get-ChildItem $vlcPluginsDir -Recurse -File) {
 Get-ChildItem $vlcPluginsDir -Directory | Where-Object { (Get-ChildItem $_.FullName -Recurse -File).Count -eq 0 } |
     Remove-Item -Recurse -Force
 
-# Also remove unused VLC lua scripts directory if shipped by VideoLAN.LibVLC.Windows
-$vlcLuaDir = Join-Path $payloadDir "bridge\libvlc\win-x64\lua"
-if (Test-Path $vlcLuaDir) { Remove-Item -Recurse -Force $vlcLuaDir }
+# Remove unused 32-bit win-x86 LibVLC payload, unused VLC lua/hrtfs folders, and SDK .lib files
+foreach ($unusedVlcPath in @(
+    (Join-Path $payloadDir "bridge\libvlc\win-x86"),
+    (Join-Path $payloadDir "bridge\libvlc\win-x64\lua"),
+    (Join-Path $payloadDir "bridge\libvlc\win-x64\hrtfs"),
+    (Join-Path $payloadDir "bridge\libvlc\win-x64\libvlc.lib"),
+    (Join-Path $payloadDir "bridge\libvlc\win-x64\libvlccore.lib")
+)) {
+    if (Test-Path $unusedVlcPath) { Remove-Item -Recurse -Force $unusedVlcPath }
+}
 
 Write-Host "Generating LibVLC plugin cache (plugins.dat)..."
 $bridgeExe = Join-Path $payloadDir "bridge\Dustan.Bridge.exe"
