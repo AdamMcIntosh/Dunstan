@@ -195,10 +195,14 @@ $installDir = Join-Path $testRoot "Install Space François Тест"
 $unrelatedCwd = Join-Path $testRoot "Unrelated Working Dir Юникод"
 $dataDir = Join-Path $testRoot "IsolatedData Café"
 $mediaDir = Join-Path $testRoot "Media Library Vidéos\Show Name\Season 1"
-$groupName = "Dustan Verify " + [Guid]::NewGuid().ToString("N").Substring(0, 6)
-$startMenuShortcut = Join-Path ([Environment]::GetFolderPath("Programs")) "$groupName\Dustan.lnk"
+$startMenuShortcut = Join-Path ([Environment]::GetFolderPath("Programs")) "Dustan.lnk"
+$shortcutExistedBefore = Test-Path $startMenuShortcut
+$shortcutBackup = Join-Path $testRoot "Dustan-shortcut-backup.lnk"
 
 New-Item -ItemType Directory -Force $testRoot, $unrelatedCwd, $dataDir, $mediaDir | Out-Null
+if ($shortcutExistedBefore) {
+    Copy-Item -Force $startMenuShortcut $shortcutBackup
+}
 
 # Snapshot whether HKCU:\Software\Dustan existed prior to the GUI test so real user registry prefs stay untouched.
 $regPath = "HKCU:\Software\Dustan"
@@ -222,7 +226,7 @@ try {
     # 3a. Silent per-user install into path with spaces & Unicode
     $installExit = Invoke-ProcessChecked -ExePath $setupFull -WorkDir $unrelatedCwd -Arguments @(
         "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER",
-        "/DIR=$installDir", "/GROUP=$groupName"
+        "/DIR=$installDir"
     )
     Assert-True ($installExit -eq 0) "Silent per-user install succeeded into Unicode+spaced directory"
     Assert-True (Test-Path (Join-Path $installDir "Dustan.exe")) "Dustan.exe installed in target directory"
@@ -373,7 +377,7 @@ try {
 
     $upgradeExit = Invoke-ProcessChecked -ExePath $setupFull -WorkDir $unrelatedCwd -Arguments @(
         "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/CLOSEAPPLICATIONS",
-        "/DIR=$installDir", "/GROUP=$groupName"
+        "/DIR=$installDir"
     )
     if ($uiProc -and -not $uiProc.HasExited) {
         $uiProc.Kill($true)
@@ -419,8 +423,8 @@ try {
     } elseif (Test-Path $regBackupFile) {
         & reg.exe import $regBackupFile | Out-Null
     }
-    if (Test-Path (Split-Path $startMenuShortcut -Parent)) {
-        Remove-Item -Recurse -Force (Split-Path $startMenuShortcut -Parent) -ErrorAction SilentlyContinue
+    if ($shortcutExistedBefore -and (Test-Path $shortcutBackup)) {
+        Copy-Item -Force $shortcutBackup $startMenuShortcut
     }
     Start-Sleep -Milliseconds 500
     Remove-Item -Recurse -Force $testRoot -ErrorAction SilentlyContinue
