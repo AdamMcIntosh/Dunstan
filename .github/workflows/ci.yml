@@ -10,7 +10,7 @@ env:
 
 jobs:
   tests:
-    name: Library and bridge checks (${{ matrix.os }})
+    name: Library, bridge, and advisory checks (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -23,8 +23,59 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
-      - name: Schedule, scan-safety, catalog and bridge protocol checks
+      - name: Fail on direct or transitive NuGet vulnerability advisories
+        shell: pwsh
+        run: |
+          $out = dotnet list Dustan.Tests/Dustan.Tests.csproj package --vulnerable --include-transitive
+          Write-Host ($out -join "`n")
+          if ($LASTEXITCODE -ne 0 -or ($out -join "`n") -match 'has the following vulnerable packages') {
+            throw "Vulnerable NuGet package detected in dependency graph."
+          }
+
+      - name: Schedule, scan-safety, artwork, catalog and bridge protocol checks
         run: dotnet run --project Dustan.Tests/Dustan.Tests.csproj -c Release
+
+  windows-media-deps:
+    name: Reproducible Windows media stack (mingw-w64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache built Windows media stack
+        id: media-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            deps/mpv
+            deps/ffmpeg
+          key: win-repro-media-${{ hashFiles('scripts/build-windows-media-deps.sh') }}
+
+      - name: Cache pinned upstream media source tarballs
+        if: steps.media-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: deps/media-src
+          key: win-media-src-${{ hashFiles('scripts/build-windows-media-deps.sh') }}
+
+      - name: Cross-compile libmpv-2.dll, ffmpeg.exe, and ffprobe.exe from pinned sources
+        if: steps.media-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix \
+            binutils-mingw-w64-x86-64 nasm pkg-config cmake ninja-build meson \
+            python3-jinja2 python3-packaging gperf bison flex
+          ./scripts/build-windows-media-deps.sh \
+            --source-dir deps/media-src \
+            --mpv-out deps/mpv \
+            --ffmpeg-out deps/ffmpeg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-media-deps
+          path: |
+            deps/mpv
+            deps/ffmpeg
+          if-no-files-found: error
 
   qt-linux:
     name: Qt app (Linux)
@@ -39,7 +90,6 @@ jobs:
       - name: Install libmpv and build tools
         run: sudo apt-get update && sudo apt-get install -y ninja-build libmpv-dev libgl-dev libxkbcommon-dev
 
-      # Ubuntu 24.04 ships Qt 6.4; the app needs 6.5+.
       - uses: jurplel/install-qt-action@v4
         with:
           version: ${{ env.QT_VERSION }}
@@ -53,6 +103,7 @@ jobs:
 
   qt-windows:
     name: Qt app & installer (Windows)
+    needs: windows-media-deps
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -60,6 +111,11 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-media-deps
+          path: .
 
       - uses: jurplel/install-qt-action@v4
         with:
@@ -69,18 +125,6 @@ jobs:
           cache: true
 
       - uses: ilammy/msvc-dev-cmd@v1
-
-      - name: Cache pinned Windows media dependencies
-        uses: actions/cache@v4
-        with:
-          path: deps/cache
-          key: win-deps-${{ hashFiles('scripts/dependencies-windows.json') }}
-
-      - name: Fetch pinned libmpv, Vulkan loader, and FFmpeg
-        shell: pwsh
-        run: |
-          ./scripts/fetch-libmpv-windows.ps1 -Destination deps/mpv -CacheDir deps/cache
-          ./scripts/fetch-ffmpeg-windows.ps1 -Destination deps/ffmpeg -CacheDir deps/cache
 
       - name: Build, package installer, and run isolated verification
         shell: pwsh

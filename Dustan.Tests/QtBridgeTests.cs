@@ -3,8 +3,7 @@ using System.Text.Json;
 using Dustan.Bridge;
 using Dustan.Models;
 using Dustan.Services;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
+using SkiaSharp;
 
 /// <summary>Checks for the Qt app's service layer: catalog grouping, new library APIs and the bridge protocol.</summary>
 static class QtBridgeTests
@@ -190,18 +189,105 @@ static class QtBridgeTests
 
     static async Task ArtworkResizingAsync(Action<bool, string> check, string temp)
     {
+        // 1. Decoding + proportional downscaling (1600x800 PNG -> 256x128 JPEG) + cache hit reuse
         var albumDir = Path.Combine(temp, "artwork-album");
         Directory.CreateDirectory(albumDir);
-        using (var large = new Image<Rgba32>(1600, 800, new Rgba32(40, 80, 160)))
+        using (var surface = SKSurface.Create(new SKImageInfo(1600, 800, SKColorType.Rgba8888, SKAlphaType.Premul)))
         {
-            await large.SaveAsPngAsync(Path.Combine(albumDir, "cover.png"));
+            surface.Canvas.Clear(new SKColor(40, 80, 160));
+            using var img = surface.Snapshot();
+            using var png = img.Encode(SKEncodedImageFormat.Png, 100);
+            await File.WriteAllBytesAsync(Path.Combine(albumDir, "cover.png"), png.ToArray());
         }
 
         var key = ArtworkCache.AlbumKey("Test Artist", "Wide Cover", albumDir);
         var thumbPath = await ArtworkCache.EnsureThumbnailAsync(key, null, albumDir, CancellationToken.None);
-        check(thumbPath is not null && File.Exists(thumbPath), "ImageSharp generates JPEG artwork thumbnail from folder PNG");
-        var info = Image.Identify(thumbPath!);
-        check(info.Width == 256 && info.Height == 128, "ImageSharp resizes oversized artwork proportionally to 256px max edge");
+        check(thumbPath is not null && File.Exists(thumbPath), "Artwork decoder generates JPEG thumbnail from folder PNG");
+        using (var decodedThumb = SKBitmap.Decode(thumbPath!))
+        {
+            check(decodedThumb.Width == 256 && decodedThumb.Height == 128, "Artwork resizes oversized images proportionally to 256px max edge");
+        }
+
+        // Verify cache hit keeps cached file even if source folder art is deleted, and ReplaceThumbnailAsync updates it
+        var firstWriteUtc = File.GetLastWriteTimeUtc(thumbPath!);
+        var cachedAgain = await ArtworkCache.EnsureThumbnailAsync(key, null, Path.Combine(temp, "nonexistent"), CancellationToken.None);
+        check(cachedAgain == thumbPath && File.GetLastWriteTimeUtc(cachedAgain!) == firstWriteUtc, "Artwork cache reuses existing thumbnail without re-decoding");
+
+        // 2. Small images (<= 256px) are not upscaled, and CoverArt 1200px hero cache works + invalidates on update
+        using (var smallSurf = SKSurface.Create(new SKImageInfo(120, 90, SKColorType.Rgba8888, SKAlphaType.Opaque)))
+        {
+            smallSurf.Canvas.Clear(new SKColor(200, 100, 50));
+            using var smallImg = smallSurf.Snapshot();
+            using var smallWebp = smallImg.Encode(SKEncodedImageFormat.Webp, 90);
+            var smallJpeg = ArtworkCache.ResizeToJpegBytes(smallWebp.ToArray(), 256, 85);
+            using var smallDecoded = SKBitmap.Decode(smallJpeg);
+            check(smallDecoded.Width == 120 && smallDecoded.Height == 90, "Artwork decodes WebP and preserves dimensions of small images without upscaling");
+        }
+
+        var albumModel = new AlbumInfo { Name = "Wide Cover", AlbumArtist = "Test Artist", FolderPath = albumDir, ArtworkPath = thumbPath };
+        var heroPath = CoverArt.HighResolution(albumModel, () => null);
+        check(heroPath is not null && File.Exists(heroPath), "CoverArt generates 1200px hero JPEG cache");
+        using (var heroDecoded = SKBitmap.Decode(heroPath!))
+        {
+            check(heroDecoded.Width == 1200 && heroDecoded.Height == 600, "CoverArt resizes 1600x800 cover to 1200x600");
+        }
+
+        // 3. Transparency handling: semi-transparent & fully transparent PNG pixels composite cleanly onto black
+        using (var alphaSurf = SKSurface.Create(new SKImageInfo(64, 64, SKColorType.Rgba8888, SKAlphaType.Premul)))
+        {
+            alphaSurf.Canvas.Clear(SKColors.Transparent);
+            using var redHalf = new SKPaint { Color = new SKColor(255, 0, 0, 128) };
+            alphaSurf.Canvas.DrawRect(0, 0, 32, 64, redHalf);
+            using var alphaImg = alphaSurf.Snapshot();
+            using var alphaPng = alphaImg.Encode(SKEncodedImageFormat.Png, 100);
+            var compositedJpeg = ArtworkCache.ResizeToJpegBytes(alphaPng.ToArray(), 256, 95);
+            using var composited = SKBitmap.Decode(compositedJpeg);
+            var leftPx = composited.GetPixel(16, 32);
+            var rightPx = composited.GetPixel(48, 32);
+            check(leftPx.Red > 100 && leftPx.Red < 155 && leftPx.Green < 15 && rightPx.Red < 10 && rightPx.Green < 10 && rightPx.Blue < 10,
+                "Artwork composites transparent and semi-transparent PNG pixels cleanly onto opaque black");
+        }
+
+        // 4. EXIF Orientation handling: JPEG with EXIF Orientation = 6 (90 CW) swaps dimensions and rotates quadrants
+        byte[] rawJpeg;
+        using (var orientSurf = SKSurface.Create(new SKImageInfo(400, 200, SKColorType.Rgba8888, SKAlphaType.Opaque)))
+        {
+            orientSurf.Canvas.Clear(new SKColor(0, 0, 220));
+            using var topLeftMarker = new SKPaint { Color = new SKColor(240, 20, 20) };
+            orientSurf.Canvas.DrawRect(0, 0, 100, 100, topLeftMarker); // top-left quadrant in raw buffer -> top-right after 90 CW!
+            using var orientImg = orientSurf.Snapshot();
+            using var jpg = orientImg.Encode(SKEncodedImageFormat.Jpeg, 95);
+            rawJpeg = InjectExifOrientationTag(jpg.ToArray(), 6);
+        }
+        var orientedOut = ArtworkCache.ResizeToJpegBytes(rawJpeg, 256, 95);
+        using (var orientedBmp = SKBitmap.Decode(orientedOut))
+        {
+            var topRight = orientedBmp.GetPixel(orientedBmp.Width - 20, 20);
+            var bottomLeft = orientedBmp.GetPixel(20, orientedBmp.Height - 20);
+            check(orientedBmp.Width == 128 && orientedBmp.Height == 256 && topRight.Red > 180 && topRight.Blue < 60 && bottomLeft.Blue > 160,
+                "Artwork honors EXIF orientation metadata (rotates 90 CW and swaps width/height)");
+        }
+    }
+
+    /// <summary>Inserts a minimal TIFF/EXIF APP1 segment setting Orientation (tag 0x0112) right after SOI (FF D8).</summary>
+    static byte[] InjectExifOrientationTag(byte[] jpeg, ushort orientation)
+    {
+        ReadOnlySpan<byte> app1 =
+        [
+            0xFF, 0xE1, 0x00, 0x22,                         // APP1 marker + length (34 bytes)
+            (byte)'E', (byte)'x', (byte)'i', (byte)'f', 0, 0,
+            (byte)'I', (byte)'I', 0x2A, 0x00,               // Little-endian TIFF header
+            0x08, 0x00, 0x00, 0x00,                         // IFD0 offset = 8
+            0x01, 0x00,                                     // 1 directory entry
+            0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, // Tag 0x0112 (Orientation), SHORT (3), count 1
+            (byte)(orientation & 0xFF), (byte)(orientation >> 8), 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00                          // Next IFD = 0
+        ];
+        var result = new byte[2 + app1.Length + (jpeg.Length - 2)];
+        result[0] = 0xFF; result[1] = 0xD8;
+        app1.CopyTo(result.AsSpan(2));
+        jpeg.AsSpan(2).CopyTo(result.AsSpan(2 + app1.Length));
+        return result;
     }
 
     static async Task ProtocolAsync(Action<bool, string> check)

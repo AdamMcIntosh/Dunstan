@@ -1,9 +1,11 @@
 <#
 .SYNOPSIS
-  Builds the self-contained Dustan Windows stage, generates the LibVLC plugin cache,
-  audits bundled runtime files and PE imports, compiles Dustan-<Version>-Setup.exe
-  with Inno Setup, and produces the secondary portable Dustan-<Version>-win-x64.zip
-  from the same verified payload.
+  SPDX-License-Identifier: GPL-3.0-or-later
+  Builds the self-contained Dustan Windows stage from reproducible media binaries,
+  prunes LibVLC to the source-archived LGPLv2.1+ audio/container plugin subset,
+  generates the LibVLC plugin cache, runs exhaustive file and PE import audits,
+  compiles Dustan-<Version>-Setup.exe with Inno Setup, and produces the secondary
+  portable Dustan-<Version>-win-x64.zip from the same verified payload.
 
 .EXAMPLE
   ./scripts/package-windows.ps1 -Version 2.0.0 -MpvDir deps/mpv -FfmpegDir deps/ffmpeg
@@ -58,12 +60,12 @@ $ffmpegFull = if ([System.IO.Path]::IsPathRooted($FfmpegDir)) { $FfmpegDir } els
 $buildFull = if ([System.IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $repoRoot $BuildDir }
 $outFull = if ([System.IO.Path]::IsPathRooted($OutputDir)) { $OutputDir } else { Join-Path $repoRoot $OutputDir }
 
-if (-not (Test-Path (Join-Path $mpvFull "libmpv-2.dll")) -or -not (Test-Path (Join-Path $mpvFull "vulkan-1.dll")) -or -not (Test-Path (Join-Path $mpvFull "mpv.lib"))) {
-    & (Join-Path $PSScriptRoot "fetch-libmpv-windows.ps1") -Destination $mpvFull
-}
-if (-not (Test-Path (Join-Path $ffmpegFull "ffmpeg.exe")) -or -not (Test-Path (Join-Path $ffmpegFull "ffprobe.exe"))) {
-    & (Join-Path $PSScriptRoot "fetch-ffmpeg-windows.ps1") -Destination $ffmpegFull
-}
+# Verify reproducible media binaries & generate MSVC mpv.lib import library
+& (Join-Path $PSScriptRoot "fetch-libmpv-windows.ps1") -Destination $mpvFull -FfmpegDestination $ffmpegFull
+& (Join-Path $PSScriptRoot "fetch-ffmpeg-windows.ps1") -Destination $ffmpegFull -MpvDestination $mpvFull
+
+$vulkanDll = Join-Path $mpvFull "vulkan-1.dll"
+$vulkanArg = if (Test-Path $vulkanDll) { ($vulkanDll -replace '\\','/') } else { "" }
 
 $cmakeArgs = @(
     "-S", (Join-Path $repoRoot "Dustan.Qt"),
@@ -75,7 +77,7 @@ $cmakeArgs = @(
     "-DDUSTAN_RID=win-x64",
     "-DMPV_DIR=$($mpvFull -replace '\\','/')",
     "-DMPV_RUNTIME=$(Join-Path $mpvFull 'libmpv-2.dll' | ForEach-Object { $_ -replace '\\','/' })",
-    "-DVULKAN_RUNTIME=$(Join-Path $mpvFull 'vulkan-1.dll' | ForEach-Object { $_ -replace '\\','/' })",
+    "-DVULKAN_RUNTIME=$vulkanArg",
     "-DFFMPEG_RUNTIME=$(Join-Path $ffmpegFull 'ffmpeg.exe' | ForEach-Object { $_ -replace '\\','/' })",
     "-DFFPROBE_RUNTIME=$(Join-Path $ffmpegFull 'ffprobe.exe' | ForEach-Object { $_ -replace '\\','/' })"
 )
@@ -106,12 +108,112 @@ if ($LASTEXITCODE -ne 0) { throw "CMake install/deploy failed ($LASTEXITCODE)" }
 # Remove debug symbols or standalone redistributable installers if any tool dropped them.
 Get-ChildItem $payloadDir -Recurse -Include "*.pdb","*.ilk","vc_redist*.exe" -ErrorAction SilentlyContinue | Remove-Item -Force
 
+# Prune LibVLC plugins to the exact 79 LGPLv2.1+ audio/container/access/output plugins
+# used by Dustan.Bridge (--no-video audio playback) whose static contrib sources are
+# archived in Dustan-<Version>-third-party-sources.zip.
+$vlcPluginsDir = Join-Path $payloadDir "bridge\libvlc\win-x64\plugins"
+$allowedVlcPlugins = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+@(
+    "access\libfilesystem_plugin.dll",
+    "access\libsmb_plugin.dll",
+    "access\libidummy_plugin.dll",
+    "access\libimem_plugin.dll",
+    "access\libaccess_imem_plugin.dll",
+    "access\libaccess_concat_plugin.dll",
+    "audio_output\libadummy_plugin.dll",
+    "audio_output\libafile_plugin.dll",
+    "audio_output\libamem_plugin.dll",
+    "audio_output\libdirectsound_plugin.dll",
+    "audio_output\libmmdevice_plugin.dll",
+    "audio_output\libwasapi_plugin.dll",
+    "audio_output\libwaveout_plugin.dll",
+    "audio_mixer\libfloat_mixer_plugin.dll",
+    "audio_mixer\libinteger_mixer_plugin.dll",
+    "audio_filter\libaudio_format_plugin.dll",
+    "audio_filter\libequalizer_plugin.dll",
+    "audio_filter\libgain_plugin.dll",
+    "audio_filter\libnormvol_plugin.dll",
+    "audio_filter\libparam_eq_plugin.dll",
+    "audio_filter\libremap_plugin.dll",
+    "audio_filter\libscaletempo_plugin.dll",
+    "audio_filter\libscaletempo_pitch_plugin.dll",
+    "audio_filter\libsimple_channel_mixer_plugin.dll",
+    "audio_filter\libspeex_resampler_plugin.dll",
+    "audio_filter\libtrivial_channel_mixer_plugin.dll",
+    "audio_filter\libugly_resampler_plugin.dll",
+    "codec\libadpcm_plugin.dll",
+    "codec\libaes3_plugin.dll",
+    "codec\libaraw_plugin.dll",
+    "codec\libavcodec_plugin.dll",
+    "codec\libddummy_plugin.dll",
+    "codec\libdmo_plugin.dll",
+    "codec\libedummy_plugin.dll",
+    "codec\libflac_plugin.dll",
+    "codec\libg711_plugin.dll",
+    "codec\liblpcm_plugin.dll",
+    "codec\libmft_plugin.dll",
+    "codec\libmpg123_plugin.dll",
+    "codec\libopus_plugin.dll",
+    "codec\libspdif_plugin.dll",
+    "codec\libspeex_plugin.dll",
+    "codec\libuleaddvaudio_plugin.dll",
+    "codec\libvorbis_plugin.dll",
+    "demux\libaiff_plugin.dll",
+    "demux\libasf_plugin.dll",
+    "demux\libau_plugin.dll",
+    "demux\libcaf_plugin.dll",
+    "demux\libdirectory_demux_plugin.dll",
+    "demux\libes_plugin.dll",
+    "demux\libflacsys_plugin.dll",
+    "demux\libmkv_plugin.dll",
+    "demux\libmp4_plugin.dll",
+    "demux\libnoseek_plugin.dll",
+    "demux\libogg_plugin.dll",
+    "demux\libplaylist_plugin.dll",
+    "demux\librawaud_plugin.dll",
+    "demux\libtta_plugin.dll",
+    "demux\libvoc_plugin.dll",
+    "demux\libwav_plugin.dll",
+    "demux\libxa_plugin.dll",
+    "keystore\libfile_keystore_plugin.dll",
+    "keystore\libmemory_keystore_plugin.dll",
+    "logger\libconsole_logger_plugin.dll",
+    "meta_engine\libfolder_plugin.dll",
+    "meta_engine\libtaglib_plugin.dll",
+    "packetizer\libpacketizer_copy_plugin.dll",
+    "packetizer\libpacketizer_dts_plugin.dll",
+    "packetizer\libpacketizer_flac_plugin.dll",
+    "packetizer\libpacketizer_mlp_plugin.dll",
+    "packetizer\libpacketizer_mpeg4audio_plugin.dll",
+    "packetizer\libpacketizer_mpegaudio_plugin.dll",
+    "stream_filter\libcache_block_plugin.dll",
+    "stream_filter\libcache_read_plugin.dll",
+    "stream_filter\libinflate_plugin.dll",
+    "stream_filter\libprefetch_plugin.dll",
+    "stream_filter\librecord_plugin.dll",
+    "stream_filter\libskiptags_plugin.dll",
+    "video_output\libvdummy_plugin.dll"
+) | ForEach-Object { [void]$allowedVlcPlugins.Add($_) }
+
+foreach ($file in Get-ChildItem $vlcPluginsDir -Recurse -File) {
+    $rel = $file.FullName.Substring($vlcPluginsDir.Length + 1)
+    if (-not $allowedVlcPlugins.Contains($rel)) {
+        Remove-Item -Force $file.FullName
+    }
+}
+Get-ChildItem $vlcPluginsDir -Directory | Where-Object { (Get-ChildItem $_.FullName -Recurse -File).Count -eq 0 } |
+    Remove-Item -Recurse -Force
+
+# Also remove unused VLC lua scripts directory if shipped by VideoLAN.LibVLC.Windows
+$vlcLuaDir = Join-Path $payloadDir "bridge\libvlc\win-x64\lua"
+if (Test-Path $vlcLuaDir) { Remove-Item -Recurse -Force $vlcLuaDir }
+
 Write-Host "Generating LibVLC plugin cache (plugins.dat)..."
 $bridgeExe = Join-Path $payloadDir "bridge\Dustan.Bridge.exe"
 & $bridgeExe --generate-vlc-cache
 if ($LASTEXITCODE -ne 0) { throw "Dustan.Bridge.exe --generate-vlc-cache failed ($LASTEXITCODE)" }
 $vlcCache = Join-Path $payloadDir "bridge\libvlc\win-x64\plugins\plugins.dat"
-if (-not (Test-Path $vlcCache) -or (Get-Item $vlcCache).Length -lt 1024) {
+if (-not (Test-Path $vlcCache) -or (Get-Item $vlcCache).Length -lt 256) {
     throw "LibVLC plugins.dat was not generated at $vlcCache"
 }
 

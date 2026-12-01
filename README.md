@@ -144,3 +144,9 @@ git push origin v2.0.1
 ```
 
 That produces `Dustan-<version>-Setup.exe`, `Dustan-<version>-win-x64.zip`, `Dustan-<version>-third-party-sources.zip`, `Dustan-<version>-linux-x64.tar.gz`, and `SHA256SUMS.txt`. You can also run the **Release** workflow from the Actions tab.
+
+## License
+
+Dustan is free software licensed under the **GNU General Public License v3.0 or later** (`GPL-3.0-or-later`); see [LICENSE](LICENSE).
+
+Third-party components (including Qt, libmpv, FFmpeg, LibVLC, TagLibSharp, SkiaSharp, SQLite, and the SIL OFL 1.1 Inter typeface) retain their respective licenses and copyright notices as documented in [Dustan.Qt/packaging/licenses/THIRD-PARTY-NOTICES.txt](Dustan.Qt/packaging/licenses/THIRD-PARTY-NOTICES.txt) and [Dustan.Qt/fonts/Inter-LICENSE.txt](Dustan.Qt/fonts/Inter-LICENSE.txt).

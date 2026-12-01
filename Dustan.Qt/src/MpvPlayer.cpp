@@ -163,9 +163,10 @@ MpvPlayer::MpvPlayer(QQuickItem *parent)
     }
     m_shared->mpv = mpv;
     m_shared->item = this;
+    const QByteArray hwdecMode = qEnvironmentVariable("DUSTAN_MPV_HWDEC", QStringLiteral("auto-safe")).toUtf8();
     const std::pair<const char *, const char *> options[] = {
         {"vo", "libmpv"},
-        {"hwdec", "auto-safe"},
+        {"hwdec", hwdecMode.constData()},
         {"keep-open", "yes"},       // Hold the last frame at the end so the UI can offer what's next.
         {"idle", "yes"},
         {"config", "no"},

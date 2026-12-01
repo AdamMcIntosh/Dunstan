@@ -16,6 +16,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Dustan.Tests" />
     <ProjectReference Include="..\Dustan.Core\Dustan.Core.csproj" />
   </ItemGroup>
 </Project>

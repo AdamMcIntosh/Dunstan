@@ -277,6 +277,7 @@ FocusScope {
                 KeyValue { key: qsTr("Video playback"); value: Platform.mpvVersion }
                 KeyValue { key: qsTr("ffprobe"); value: page.info.ffprobe || (Platform.os.toLowerCase().indexOf("windows") >= 0 ? qsTr("Missing (reinstall Dustan to repair)") : qsTr("Not found")) }
                 KeyValue { key: qsTr("Qt"); value: Platform.qtVersion + "  ·  " + Platform.os }
+                KeyValue { key: qsTr("License"); value: qsTr("GNU GPL v3.0 or later (see LICENSES for third-party notices)") }
                 PillButton {
                     Layout.topMargin: Theme.s(4)
                     kind: "ghost"; compact: true; glyph: "folder"

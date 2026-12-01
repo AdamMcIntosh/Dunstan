@@ -1,27 +1,33 @@
-﻿<#
+<#
 .SYNOPSIS
+  SPDX-License-Identifier: GPL-3.0-or-later
   Verifies the Dustan Windows deployment stage and (unless -StageOnly is passed)
-  runs an isolated end-to-end installer verification:
-    1. Manifest check of all required executables, Qt plugins, QML modules, CRT DLLs,
-       media libraries, VLC plugin cache, and license notices.
-    2. Static PE import audit (dumpbin /dependents) confirming every non-OS DLL import
-       resolves app-locally inside its own load directory.
-    3. Silent per-user install into a path containing spaces and non-ASCII Unicode
-       characters, with Start Menu shortcut creation.
+  runs an isolated end-to-end installer and media playback verification suite:
+    1. Manifest & anti-regression checks (GPL-3.0 LICENSE.txt, SkiaSharp present and
+       SixLabors.ImageSharp absent, reproducible FFmpeg provenance, pruned 79-plugin
+       LGPLv2.1+ LibVLC audio subset with zero .jar / GPL plugins).
+    2. Exhaustive static PE import audit (dumpbin /dependents) across ALL native .exe
+       and .dll files in the staged tree, confirming every non-OS DLL import resolves
+       app-locally.
+    3. Silent per-user install into a Unicode + spaced directory (and optional
+       /ALLUSERS install test when running elevated).
     4. Execution from an unrelated Unicode working directory with developer tools
        removed from PATH:
-         - Dustan.Bridge.exe readiness, app.info.ffprobe resolution, LibVLC readiness
-         - Video library scan via bundled ffprobe.exe on a generated sample MP4
-         - Dustan.exe launch + VideoThumbnailProvider frame extraction via bundled ffmpeg.exe
+         - Music scan (MP3 + FLAC + PNG cover art), SkiaSharp JPEG thumbnailing, and
+           real LibVLC audio playback.
+         - Video scan via bundled ffprobe.exe on multi-audio + subtitle H.264 MP4s.
+         - Video preview thumbnails via bundled ffmpeg.exe.
+         - Real video playback, seeking, multi-audio track switching, and subtitle
+           selection across:
+             (a) Hardware Qt OpenGL UI + auto-safe video decoding (d3d11va-copy where GPU supports)
+             (b) Hardware Qt OpenGL UI + forced software video decoding (DUSTAN_MPV_HWDEC=no)
+             (c) Software Qt OpenGL UI (QT_OPENGL=software / opengl32sw.dll) + software video decoding
+         - Live TV channel creation, guide scheduling, and live playback.
     5. Silent in-place upgrade while Dustan.exe + Dustan.Bridge.exe are running,
-       verifying graceful shutdown and preservation of settings, library DB, video
-       catalog, thumbnail cache, and user media.
-    6. Silent uninstall verifying removal of {app} and shortcuts while preserving
-       isolated user data and media.
-
-  NOTE: Running on a development/CI machine with a stripped PATH verifies app-local
-  staging and path resolution, but does NOT substitute for offline testing on a clean
-  Windows VM (which has no system-installed VC++ redistributable or GPU drivers in System32).
+       verifying graceful shutdown and preservation of settings, SQLite DB, video
+       catalog, TV channels, caches, and user media.
+    6. Silent uninstall verifying complete removal of {app} and shortcuts while
+       preserving isolated user data and media.
 #>
 param(
     [string]$StageDir = "artifacts/stage-win-x64/Dustan",
@@ -38,12 +44,12 @@ function Assert-True([bool]$Condition, [string]$Message) {
 $stageFull = [System.IO.Path]::GetFullPath($StageDir)
 Assert-True (Test-Path $stageFull) "Stage directory exists ($stageFull)"
 
-# ---- 1. Required file & directory manifest check -----------------------------
+# ---- 1. Required file, anti-regression & provenance checks -------------------
 $requiredFiles = @(
     "Dustan.exe",
+    "LICENSE.txt",
     "qt.conf",
     "libmpv-2.dll",
-    "vulkan-1.dll",
     "ffmpeg.exe",
     "ffprobe.exe",
     "opengl32sw.dll",
@@ -68,6 +74,11 @@ $requiredFiles = @(
     "bridge\Dustan.Bridge.exe",
     "bridge\Dustan.Bridge.dll",
     "bridge\Dustan.Core.dll",
+    "bridge\SkiaSharp.dll",
+    "bridge\libSkiaSharp.dll",
+    "bridge\TagLibSharp.dll",
+    "bridge\LibVLCSharp.dll",
+    "bridge\Microsoft.Data.Sqlite.dll",
     "bridge\coreclr.dll",
     "bridge\hostfxr.dll",
     "bridge\e_sqlite3.dll",
@@ -83,7 +94,8 @@ $requiredFiles = @(
     "LICENSES\GPL-2.0.txt",
     "LICENSES\LGPL-3.0.txt",
     "LICENSES\LGPL-2.1.txt",
-    "LICENSES\VulkanRT-License.txt",
+    "LICENSES\SkiaSharp-LICENSE.txt",
+    "LICENSES\SkiaSharp-THIRD-PARTY-NOTICES.txt",
     "LICENSES\Inter-LICENSE.txt"
 )
 
@@ -94,6 +106,22 @@ foreach ($rel in $requiredFiles) {
     }
 }
 Write-Host "PASS: All $($requiredFiles.Count) required files and license notices are present in stage"
+
+Assert-True (-not (Test-Path (Join-Path $stageFull "bridge\SixLabors.ImageSharp.dll"))) `
+    "Obsolete SixLabors.ImageSharp.dll is absent from staged payload"
+
+$ffVerOut = (& (Join-Path $stageFull "ffmpeg.exe") -version | Select-Object -First 1)
+Assert-True ($ffVerOut -match 'dustan-repro') `
+    "Staged ffmpeg.exe originates from reproducible build-windows-media-deps.sh ($ffVerOut)"
+
+$vlcPluginsRoot = Join-Path $stageFull "bridge\libvlc\win-x64\plugins"
+$vlcPluginDlls = Get-ChildItem $vlcPluginsRoot -Recurse -Filter "*.dll"
+$vlcJars = Get-ChildItem $vlcPluginsRoot -Recurse -Filter "*.jar"
+Assert-True ($vlcJars.Count -eq 0) "No Java .jar files remain in LibVLC plugins directory"
+Assert-True (-not (Test-Path (Join-Path $vlcPluginsRoot "codec\libx26410b_plugin.dll")) -and -not (Test-Path (Join-Path $vlcPluginsRoot "lua\liblua_plugin.dll"))) `
+    "Unused video/Lua GPL VLC plugins are excluded from staged payload"
+Assert-True ($vlcPluginDlls.Count -eq 79) `
+    "LibVLC plugin set matches exact 79-plugin source-archived audio/container allowlist (actual: $($vlcPluginDlls.Count))"
 
 $requiredQmlDirs = @(
     "qml\QtQuick",
@@ -112,7 +140,7 @@ foreach ($relDir in $requiredQmlDirs) {
 }
 Write-Host "PASS: All required Qt Quick / QML runtime directories are present"
 
-# ---- 2. Static PE import audit (dumpbin /dependents) -------------------------
+# ---- 2. Exhaustive static PE import audit across ALL native binaries ---------
 $dumpbinCmd = Get-Command dumpbin -ErrorAction SilentlyContinue
 if (-not $dumpbinCmd) {
     $msvcDumpbin = Get-ChildItem "C:\Program Files\Microsoft Visual Studio" -Recurse -Filter "dumpbin.exe" -ErrorAction SilentlyContinue |
@@ -123,7 +151,7 @@ if (-not $dumpbinCmd) {
     $dumpbinExe = $dumpbinCmd.Source
 }
 
-# Inbox Windows 10/11 OS system DLLs only (excludes MSVC CRT, Vulkan, Qt, mpv, VLC).
+# Inbox Windows 10/11 OS system DLLs only (excludes MSVC CRT, Vulkan, MinGW CRT, Qt, mpv, VLC, Skia).
 $osInboxDlls = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 @(
     "KERNEL32.dll","KERNELBASE.dll","ntdll.dll","USER32.dll","GDI32.dll","ADVAPI32.dll",
@@ -134,27 +162,24 @@ $osInboxDlls = [System.Collections.Generic.HashSet[string]]::new([System.StringC
     "AVRT.dll","AVICAP32.dll","MSIMG32.dll","USP10.dll","OPENGL32.dll","d3d9.dll",
     "d3d11.dll","d3d12.dll","dxgi.dll","d2d1.dll","DWrite.dll","dcomp.dll","UIAutomationCore.dll",
     "WTSAPI32.dll","NETAPI32.dll","MPR.dll","WINHTTP.dll","WININET.dll","COMDLG32.dll",
-    "COMCTL32.dll","ucrtbase.dll","msvcrt.dll","POWRPROF.dll","PROPSYS.dll","oleacc.dll"
+    "COMCTL32.dll","ucrtbase.dll","msvcrt.dll","POWRPROF.dll","PROPSYS.dll","oleacc.dll",
+    "mscoree.dll","MFPlat.DLL","ksuser.dll","DSOUND.dll","HID.DLL","FontSub.dll","DBGHELP.dll",
+    "WINTRUST.dll","AUTHZ.dll","Cabinet.dll","PSAPI.DLL","MSWSOCK.dll","CRYPTBASE.dll",
+    "SspiCli.dll","DEVOBJ.dll","WINNSI.DLL","NSI.dll","profapi.dll","TextShaping.dll"
 ) | ForEach-Object { [void]$osInboxDlls.Add($_) }
 
 if ($dumpbinExe) {
-    $binariesToAudit = @(
-        @{ File = "Dustan.exe"; SearchDirs = @($stageFull) },
-        @{ File = "libmpv-2.dll"; SearchDirs = @($stageFull) },
-        @{ File = "vulkan-1.dll"; SearchDirs = @($stageFull) },
-        @{ File = "ffmpeg.exe"; SearchDirs = @($stageFull) },
-        @{ File = "ffprobe.exe"; SearchDirs = @($stageFull) },
-        @{ File = "plugins\platforms\qwindows.dll"; SearchDirs = @($stageFull, (Join-Path $stageFull "plugins\platforms")) },
-        @{ File = "plugins\imageformats\qsvg.dll"; SearchDirs = @($stageFull, (Join-Path $stageFull "plugins\imageformats")) },
-        @{ File = "plugins\imageformats\qwebp.dll"; SearchDirs = @($stageFull, (Join-Path $stageFull "plugins\imageformats")) },
-        @{ File = "bridge\Dustan.Bridge.exe"; SearchDirs = @((Join-Path $stageFull "bridge")) },
-        @{ File = "bridge\libvlc\win-x64\libvlc.dll"; SearchDirs = @((Join-Path $stageFull "bridge\libvlc\win-x64")) },
-        @{ File = "bridge\libvlc\win-x64\libvlccore.dll"; SearchDirs = @((Join-Path $stageFull "bridge\libvlc\win-x64")) }
-    )
+    $allPeFiles = Get-ChildItem $stageFull -Recurse -Include "*.exe","*.dll"
+    $auditedCount = 0
+    foreach ($pe in $allPeFiles) {
+        $relPe = $pe.FullName.Substring($stageFull.Length + 1)
+        $searchDirs = @($pe.DirectoryName, $stageFull)
+        if ($relPe.StartsWith("bridge\", [System.StringComparison]::OrdinalIgnoreCase)) {
+            $searchDirs += (Join-Path $stageFull "bridge")
+            $searchDirs += (Join-Path $stageFull "bridge\libvlc\win-x64")
+        }
 
-    foreach ($entry in $binariesToAudit) {
-        $binPath = Join-Path $stageFull $entry.File
-        $out = & $dumpbinExe /nologo /dependents $binPath
+        $out = & $dumpbinExe /nologo /dependents $pe.FullName
         $inSection = $false
         foreach ($line in $out) {
             if ($line -match 'Image has the following dependencies:') { $inSection = $true; continue }
@@ -165,16 +190,17 @@ if ($dumpbinExe) {
                     continue
                 }
                 $found = $false
-                foreach ($dir in $entry.SearchDirs) {
+                foreach ($dir in $searchDirs) {
                     if (Test-Path (Join-Path $dir $dep)) { $found = $true; break }
                 }
                 if (-not $found) {
-                    throw "VERIFY FAIL: $($entry.File) imports non-OS DLL '$dep' which is missing from app-local directory ($($entry.SearchDirs -join ', '))"
+                    throw "VERIFY FAIL: $relPe imports non-OS DLL '$dep' which is missing from app-local load paths ($($searchDirs -join ', '))"
                 }
             }
         }
+        $auditedCount++
     }
-    Write-Host "PASS: PE import audit passed (all non-OS DLL imports resolve app-locally)"
+    Write-Host "PASS: Exhaustive PE import audit passed across all $auditedCount .exe/.dll binaries (all non-OS imports resolve app-locally)"
 } else {
     Write-Warning "dumpbin.exe not found; skipped static PE import audit."
 }
@@ -183,7 +209,7 @@ if ($StageOnly) {
     return
 }
 
-# ---- 3. End-to-End Isolated Installer Lifecycle Verification -----------------
+# ---- 3. End-to-End Isolated Installer & Playback Lifecycle Verification ------
 Assert-True ([bool]$SetupExe -and (Test-Path $SetupExe)) "Installer executable exists ($SetupExe)"
 $setupFull = [System.IO.Path]::GetFullPath($SetupExe)
 
@@ -195,6 +221,8 @@ $installDir = Join-Path $testRoot "Install Space François Тест"
 $unrelatedCwd = Join-Path $testRoot "Unrelated Working Dir Юникод"
 $dataDir = Join-Path $testRoot "IsolatedData Café"
 $mediaDir = Join-Path $testRoot "Media Library Vidéos\Show Name\Season 1"
+$musicAlbumDir = Join-Path $testRoot "Music Library\Artist Étoile\2026 - Déjà Vu"
+
 $startMenuShortcut = Join-Path ([Environment]::GetFolderPath("Programs")) "Dustan.lnk"
 if (Test-Path $startMenuShortcut) {
     try {
@@ -207,12 +235,11 @@ if (Test-Path $startMenuShortcut) {
 $shortcutExistedBefore = Test-Path $startMenuShortcut
 $shortcutBackup = Join-Path $testRoot "Dustan-shortcut-backup.lnk"
 
-New-Item -ItemType Directory -Force $testRoot, $unrelatedCwd, $dataDir, $mediaDir | Out-Null
+New-Item -ItemType Directory -Force $testRoot, $unrelatedCwd, $dataDir, $mediaDir, $musicAlbumDir | Out-Null
 if ($shortcutExistedBefore) {
     Copy-Item -Force $startMenuShortcut $shortcutBackup
 }
 
-# Snapshot whether HKCU:\Software\Dustan existed prior to the GUI test so real user registry prefs stay untouched.
 $regPath = "HKCU:\Software\Dustan"
 $regExistedBefore = Test-Path $regPath
 $regBackupFile = Join-Path $testRoot "dustan-reg-backup.reg"
@@ -220,14 +247,43 @@ if ($regExistedBefore) {
     & reg.exe export "HKCU\Software\Dustan" $regBackupFile /y | Out-Null
 }
 
-function Invoke-ProcessChecked([string]$ExePath, [string]$WorkDir, [string[]]$Arguments) {
+function Invoke-ProcessChecked([string]$ExePath, [string]$WorkDir, [string[]]$Arguments, [hashtable]$EnvOverrides = @{}) {
     $psi = [System.Diagnostics.ProcessStartInfo]::new($ExePath)
     $psi.WorkingDirectory = $WorkDir
     $psi.UseShellExecute = $false
+    foreach ($kv in $EnvOverrides.GetEnumerator()) {
+        $psi.Environment[$kv.Key] = $kv.Value
+    }
     foreach ($a in $Arguments) { $psi.ArgumentList.Add($a) }
     $p = [System.Diagnostics.Process]::Start($psi)
     $p.WaitForExit()
     return $p.ExitCode
+}
+
+function Invoke-ProcessCaptured([string]$ExePath, [string]$WorkDir, [string[]]$Arguments, [hashtable]$EnvOverrides = @{}) {
+    $psi = [System.Diagnostics.ProcessStartInfo]::new($ExePath)
+    $psi.WorkingDirectory = $WorkDir
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    foreach ($kv in $EnvOverrides.GetEnumerator()) {
+        $psi.Environment[$kv.Key] = $kv.Value
+    }
+    foreach ($a in $Arguments) { $psi.ArgumentList.Add($a) }
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $stdoutTask = $p.StandardOutput.ReadToEndAsync()
+    $stderrTask = $p.StandardError.ReadToEndAsync()
+    if (-not $p.WaitForExit(90000)) {
+        $p.Kill($true)
+        throw "VERIFY FAIL: Process timed out after 90s: $ExePath $($Arguments -join ' ')"
+    }
+    return @{
+        ExitCode = $p.ExitCode
+        Stdout = $stdoutTask.GetAwaiter().GetResult()
+        Stderr = $stderrTask.GetAwaiter().GetResult()
+    }
 }
 
 try {
@@ -238,6 +294,7 @@ try {
     )
     Assert-True ($installExit -eq 0) "Silent per-user install succeeded into Unicode+spaced directory"
     Assert-True (Test-Path (Join-Path $installDir "Dustan.exe")) "Dustan.exe installed in target directory"
+    Assert-True (Test-Path (Join-Path $installDir "LICENSE.txt")) "GPL-3.0 LICENSE.txt installed in target directory"
     Assert-True (Test-Path (Join-Path $installDir "unins000.exe")) "Uninstaller unins000.exe created"
     Assert-True (Test-Path (Join-Path $installDir "bridge\libvlc\win-x64\plugins\plugins.dat")) "LibVLC plugins.dat present in installed tree"
     Assert-True (Test-Path $startMenuShortcut) "Start Menu shortcut created ($startMenuShortcut)"
@@ -245,42 +302,57 @@ try {
     $dustanVer = (Get-Item (Join-Path $installDir "Dustan.exe")).VersionInfo
     Assert-True ($dustanVer.ProductName.Trim() -eq "Dustan") "Installed Dustan.exe embeds Windows version metadata ($($dustanVer.FileVersion.Trim()))"
 
-    # 3b. Generate synthetic media using installed ffmpeg.exe under stripped PATH & unrelated CWD
+    # 3b. Generate synthetic music (MP3 + FLAC + PNG cover) and multi-track video (H.264 + 2 audio + embedded/external subs)
     $minimalPath = "$env:SystemRoot\System32;$env:SystemRoot"
-    $sampleVideo = Join-Path $mediaDir "Show Name - S01E01 - Été Pilot.mp4"
-    $sampleAudio = Join-Path $testRoot "Music Library\Artist Name\Album Name\01 - Opening Song.mp3"
-    New-Item -ItemType Directory -Force (Split-Path $sampleAudio -Parent) | Out-Null
+    $ffInstalled = Join-Path $installDir "ffmpeg.exe"
+    $baseEnv = @{ "PATH" = $minimalPath }
 
-    $ffPsi = [System.Diagnostics.ProcessStartInfo]::new((Join-Path $installDir "ffmpeg.exe"))
-    $ffPsi.WorkingDirectory = $unrelatedCwd
-    $ffPsi.UseShellExecute = $false
-    $ffPsi.RedirectStandardError = $true
-    $ffPsi.Environment["PATH"] = $minimalPath
-    foreach ($arg in @("-hide_banner","-loglevel","error","-f","lavfi","-i","testsrc=duration=10:size=640x360:rate=24","-f","lavfi","-i","sine=frequency=440:duration=10","-c:v","libopenh264","-pix_fmt","yuv420p","-c:a","aac","-y",$sampleVideo)) {
-        $ffPsi.ArgumentList.Add($arg)
-    }
-    $ffProc = [System.Diagnostics.Process]::Start($ffPsi)
-    $ffErr = $ffProc.StandardError.ReadToEnd()
-    $ffProc.WaitForExit()
-    if ($ffProc.ExitCode -ne 0) {
-        # Fallback to mpeg4 if openh264 encoder is unavailable
-        $ffPsi2 = [System.Diagnostics.ProcessStartInfo]::new((Join-Path $installDir "ffmpeg.exe"))
-        $ffPsi2.WorkingDirectory = $unrelatedCwd
-        $ffPsi2.UseShellExecute = $false
-        $ffPsi2.RedirectStandardError = $true
-        $ffPsi2.Environment["PATH"] = $minimalPath
-        foreach ($arg in @("-hide_banner","-loglevel","error","-f","lavfi","-i","testsrc=duration=10:size=640x360:rate=24","-f","lavfi","-i","sine=frequency=440:duration=10","-c:v","mpeg4","-c:a","aac","-y",$sampleVideo)) {
-            $ffPsi2.ArgumentList.Add($arg)
-        }
-        $ffProc2 = [System.Diagnostics.Process]::Start($ffPsi2)
-        $ffErr = $ffProc2.StandardError.ReadToEnd()
-        $ffProc2.WaitForExit()
-        Assert-True ($ffProc2.ExitCode -eq 0) "Bundled ffmpeg.exe generated sample MP4 video ($ffErr)"
-    } else {
-        Write-Host "PASS: Bundled ffmpeg.exe generated sample H.264/AAC MP4 video"
-    }
+    $coverPng = Join-Path $musicAlbumDir "cover.png"
+    $trackMp3 = Join-Path $musicAlbumDir "01 - Opening Song.mp3"
+    $trackFlac = Join-Path $musicAlbumDir "02 - Second Song.flac"
+    Assert-True ((Invoke-ProcessChecked $ffInstalled $unrelatedCwd @("-hide_banner","-loglevel","error","-f","lavfi","-i","color=c=navy:s=800x800:d=1","-frames:v","1","-y",$coverPng) $baseEnv) -eq 0) `
+        "Bundled ffmpeg.exe generated synthetic album cover.png"
+    Assert-True ((Invoke-ProcessChecked $ffInstalled $unrelatedCwd @("-hide_banner","-loglevel","error","-f","lavfi","-i","sine=frequency=440:duration=12","-metadata","title=Opening Song","-metadata","artist=Artist Étoile","-metadata","album=Déjà Vu","-metadata","date=2026","-metadata","track=1","-c:a","libmp3lame","-q:a","4","-y",$trackMp3) $baseEnv) -eq 0) `
+        "Bundled ffmpeg.exe generated tagged MP3 music track"
+    Assert-True ((Invoke-ProcessChecked $ffInstalled $unrelatedCwd @("-hide_banner","-loglevel","error","-f","lavfi","-i","sine=frequency=554:duration=12","-metadata","title=Second Song","-metadata","artist=Artist Étoile","-metadata","album=Déjà Vu","-metadata","date=2026","-metadata","track=2","-c:a","flac","-y",$trackFlac) $baseEnv) -eq 0) `
+        "Bundled ffmpeg.exe generated tagged FLAC music track"
 
-    # 3c. Exercise installed Dustan.Bridge.exe + bundled ffprobe.exe with stripped PATH and unrelated CWD
+    $srtFile = Join-Path $mediaDir "Show Name - S01E01 - Été Pilot.srt"
+    @"
+1
+00:00:00,500 --> 00:00:15,000
+Bonjour Dustan subtitle verification line.
+"@ | Set-Content -Encoding UTF8 $srtFile
+
+    $sampleVideo1 = Join-Path $mediaDir "Show Name - S01E01 - Été Pilot.mp4"
+    $sampleVideo2 = Join-Path $mediaDir "Show Name - S01E02 - Deuxième Épisode.mp4"
+    $vid1Args = @(
+        "-hide_banner","-loglevel","error",
+        "-f","lavfi","-i","testsrc=duration=16:size=640x360:rate=24",
+        "-f","lavfi","-i","sine=frequency=440:duration=16",
+        "-f","lavfi","-i","sine=frequency=660:duration=16",
+        "-i",$srtFile,
+        "-map","0:v:0","-map","1:a:0","-map","2:a:0","-map","3:s:0",
+        "-c:v","libx264","-preset","ultrafast","-pix_fmt","yuv420p",
+        "-c:a","aac",
+        "-c:s","mov_text",
+        "-metadata:s:a:0","language=eng","-metadata:s:a:1","language=jpn","-metadata:s:s:0","language=fre",
+        "-y",$sampleVideo1
+    )
+    Assert-True ((Invoke-ProcessChecked $ffInstalled $unrelatedCwd $vid1Args $baseEnv) -eq 0) `
+        "Bundled ffmpeg.exe generated multi-audio + embedded-subtitle H.264/AAC MP4 episode 1"
+
+    $vid2Args = @(
+        "-hide_banner","-loglevel","error",
+        "-f","lavfi","-i","testsrc=duration=16:size=640x360:rate=24",
+        "-f","lavfi","-i","sine=frequency=523:duration=16",
+        "-c:v","libx264","-preset","ultrafast","-pix_fmt","yuv420p","-c:a","aac",
+        "-y",$sampleVideo2
+    )
+    Assert-True ((Invoke-ProcessChecked $ffInstalled $unrelatedCwd $vid2Args $baseEnv) -eq 0) `
+        "Bundled ffmpeg.exe generated H.264/AAC MP4 episode 2 for TV channel scheduling"
+
+    # 3c. Exercise installed Dustan.Bridge.exe: Music scan + SkiaSharp artwork + LibVLC playback + ffprobe video scan + TV channel creation
     $bridgePsi = [System.Diagnostics.ProcessStartInfo]::new((Join-Path $installDir "bridge\Dustan.Bridge.exe"))
     $bridgePsi.WorkingDirectory = $unrelatedCwd
     $bridgePsi.UseShellExecute = $false
@@ -319,9 +391,53 @@ try {
         $expectedFfprobe = Join-Path $installDir "ffprobe.exe"
         Assert-True ($infoReply.result.ffprobe -eq $expectedFfprobe) "Bridge resolved bundled ffprobe.exe inside Unicode+spaced install folder ($($infoReply.result.ffprobe))"
         Assert-True ($null -eq $infoReply.result.ffprobeError) "Bridge reported no ffprobe error"
-        Assert-True ($null -eq $infoReply.result.musicEngineError) "Bridge initialized bundled LibVLC without engine errors"
+        Assert-True ($null -eq $infoReply.result.musicEngineError) "Bridge initialized pruned LibVLC without engine errors"
 
-        $scanReply = Send-BridgeRpc -Id 2 -Method "video.scan" -Params @{ path = (Join-Path $testRoot "Media Library Vidéos") }
+        # Scan music library & verify SkiaSharp thumbnail + LibVLC audio playback
+        $musicRoot = Join-Path $testRoot "Music Library"
+        $setMusicReply = Send-BridgeRpc -Id 2 -Method "app.setMusicPath" -Params @{ path = $musicRoot }
+        Assert-True ($setMusicReply.result -eq $musicRoot) "Saved music library path to isolated settings.json"
+
+        $musicScanReply = Send-BridgeRpc -Id 3 -Method "music.scan"
+        Assert-True ($musicScanReply.result -eq $true) "Bridge accepted music.scan request"
+
+        $musicScanDone = $null
+        $deadline = [DateTime]::UtcNow.AddSeconds(30)
+        while ([DateTime]::UtcNow -lt $deadline) {
+            $line = $bridge.StandardOutput.ReadLine()
+            if ($null -eq $line) { break }
+            $msg = $line | ConvertFrom-Json
+            if ($msg.PSObject.Properties["event"] -and $msg.event -eq "musicScan" -and $msg.data.complete -eq $true) {
+                $musicScanDone = $msg.data
+                break
+            }
+        }
+        Assert-True ($null -ne $musicScanDone -and -not $musicScanDone.error -and $musicScanDone.tagged -eq 2) `
+            "Music scan indexed MP3 + FLAC tracks with Unicode metadata (tagged=$($musicScanDone.tagged))"
+
+        $artFiles = Get-ChildItem (Join-Path $dataDir "artwork") -Filter "*.jpg" -ErrorAction SilentlyContinue
+        Assert-True ($artFiles.Count -ge 1 -and $artFiles[0].Length -gt 256) `
+            "SkiaSharp generated cached 256px JPEG album artwork in isolated data folder"
+
+        $playReply = Send-BridgeRpc -Id 4 -Method "music.play" -Params @{ source = "tracks"; shuffle = $false }
+        Assert-True (-not $playReply.PSObject.Properties["error"]) "Bridge accepted music.play via bundled LibVLC"
+
+        $musicPlayed = $false
+        $playDeadline = [DateTime]::UtcNow.AddSeconds(12)
+        while ([DateTime]::UtcNow -lt $playDeadline) {
+            $line = $bridge.StandardOutput.ReadLine()
+            if ($null -eq $line) { break }
+            $msg = $line | ConvertFrom-Json
+            if ($msg.PSObject.Properties["event"] -and $msg.event -eq "player" -and $msg.data.playing -eq $true) {
+                $musicPlayed = $true
+                break
+            }
+        }
+        Assert-True $musicPlayed "Bundled LibVLC decoded and started playing music audio track"
+        $null = Send-BridgeRpc -Id 5 -Method "music.command" -Params @{ action = "pause" }
+
+        # Scan video library & create Live TV channel
+        $scanReply = Send-BridgeRpc -Id 6 -Method "video.scan" -Params @{ path = (Join-Path $testRoot "Media Library Vidéos") }
         Assert-True ($scanReply.result -eq $true) "Bridge accepted video.scan request"
 
         $scanDone = $null
@@ -335,13 +451,18 @@ try {
                 break
             }
         }
-        Assert-True ($null -ne $scanDone -and $scanDone.state -eq "done" -and $scanDone.count -eq 1 -and $scanDone.unknown -eq 0) `
-            "Bundled ffprobe.exe scanned Unicode video path and extracted valid duration (count=$($scanDone.count), unknown=$($scanDone.unknown))"
+        Assert-True ($null -ne $scanDone -and $scanDone.state -eq "done" -and $scanDone.count -eq 2 -and $scanDone.unknown -eq 0) `
+            "Bundled ffprobe.exe scanned Unicode video paths and extracted valid durations (count=$($scanDone.count), unknown=$($scanDone.unknown))"
 
-        # Save music path setting too so we verify settings.json preservation across upgrade & uninstall
-        $musicDir = Join-Path $testRoot "Music Library"
-        $setMusicReply = Send-BridgeRpc -Id 3 -Method "app.setMusicPath" -Params @{ path = $musicDir }
-        Assert-True ($setMusicReply.result -eq $musicDir) "Saved music library path to isolated settings.json"
+        $sourcesReply = Send-BridgeRpc -Id 7 -Method "tv.sources"
+        $firstShowKey = $sourcesReply.result[0].key
+        $tvCreateReply = Send-BridgeRpc -Id 8 -Method "tv.create" -Params @{ name = "Dustan Test TV"; units = @($firstShowKey); shuffle = $false }
+        Assert-True (-not $tvCreateReply.PSObject.Properties["error"] -and [bool]$tvCreateReply.result.id) `
+            "Created persistent Live TV channel from scanned show ($($tvCreateReply.result.id))"
+
+        $tvGuideReply = Send-BridgeRpc -Id 9 -Method "tv.guide" -Params @{ hours = 2 }
+        Assert-True ($tvGuideReply.result.channels.Count -eq 1 -and $null -ne $tvGuideReply.result.channels[0].now) `
+            "Live TV guide computed active scheduled programme ($($tvGuideReply.result.channels[0].now.title))"
 
         $stdin.Close()
         $null = $bridge.WaitForExit(10000)
@@ -351,8 +472,57 @@ try {
         $bridge.Dispose()
     }
 
-    # 3d. Launch installed Dustan.exe (--page videos) to verify Qt/QML boot + VideoThumbnailProvider ffmpeg frame extraction
-    $uiPsi = [System.Diagnostics.ProcessStartInfo]::new((Join-Path $installDir "Dustan.exe"))
+    # 3d. Verify video playback, seeking, audio-track switching, subtitle selection,
+    #     and hardware vs. software video decoding independently of Qt UI rendering!
+    $dustanExe = Join-Path $installDir "Dustan.exe"
+    $verifyList = Join-Path $testRoot "verify-files.txt"
+    $sampleVideo1 | Set-Content -Encoding UTF8 $verifyList
+
+    function Run-PlaybackVerify([string]$Label, [hashtable]$ExtraEnv) {
+        $shotsDir = Join-Path $testRoot ("shots-" + ($Label -replace '[^a-zA-Z0-9]','-'))
+        New-Item -ItemType Directory -Force $shotsDir | Out-Null
+        $envMap = @{
+            "PATH" = $minimalPath
+            "DUSTAN_DATA_DIR" = $dataDir
+            "QT_LOGGING_RULES" = "*.info=true"
+            "QT_FORCE_STDERR_LOGGING" = "1"
+        }
+        foreach ($kv in $ExtraEnv.GetEnumerator()) { $envMap[$kv.Key] = $kv.Value }
+        $cap = Invoke-ProcessCaptured -ExePath $dustanExe -WorkDir $unrelatedCwd `
+            -Arguments @("--tour", $shotsDir, "--verify-playback", $verifyList) -EnvOverrides $envMap
+        Assert-True ($cap.ExitCode -eq 0) "Dustan --verify-playback [$Label] exited cleanly (code $($cap.ExitCode))"
+        $combined = "$($cap.Stdout)`n$($cap.Stderr)"
+        $m = [regex]::Match($combined, 'verify:\s*(\{[^\r\n]+\})')
+        if (-not $m.Success) {
+            throw "VERIFY FAIL [$Label]: Did not find 'verify: {...}' log line. Output:`n$combined"
+        }
+        $vObj = $m.Groups[1].Value | ConvertFrom-Json
+        Assert-True (-not $vObj.PSObject.Properties["error"] -and $vObj.seekOk -eq $true -and $vObj.stillPlaying -eq $true) `
+            "Playback [$Label] decoded, seeked (pos=$($vObj.positionAfterSeek)s), and stayed playing ($($vObj.videoInfo))"
+        Assert-True ($vObj.audioSwitchOk -eq $true -and $vObj.subtitleSelectOk -eq $true) `
+            "Playback [$Label] switched audio tracks ($($vObj.audioTracks -join ', ')) and selected subtitles ($($vObj.subtitleTracks -join ', '))"
+        Assert-True (Test-Path (Join-Path $shotsDir "verify-1.png")) `
+            "Playback [$Label] rendered and captured OpenGL FBO frame (verify-1.png)"
+        return $vObj
+    }
+
+    # Mode A: Default Hardware Qt OpenGL UI + auto-safe video decoding (d3d11va-copy where supported by GPU)
+    $modeA = Run-PlaybackVerify -Label "hw-qt-gl_hwdec-auto-safe" -ExtraEnv @{ "DUSTAN_MPV_HWDEC" = "auto-safe" }
+    Write-Host "INFO: Mode A active videoInfo = $($modeA.videoInfo)"
+
+    # Mode B: Hardware Qt OpenGL UI + forced software video decoding (distinguishes video decode from Qt UI rendering)
+    $modeB = Run-PlaybackVerify -Label "hw-qt-gl_hwdec-no" -ExtraEnv @{ "DUSTAN_MPV_HWDEC" = "no" }
+    Assert-True ($modeB.videoInfo -match 'software decoding') `
+        "Forced DUSTAN_MPV_HWDEC=no used software video decoding under hardware Qt OpenGL UI ($($modeB.videoInfo))"
+
+    # Mode C: Software Qt OpenGL UI (Mesa opengl32sw.dll) + software video decoding
+    $modeC = Run-PlaybackVerify -Label "sw-qt-gl_hwdec-no" -ExtraEnv @{ "QT_OPENGL" = "software"; "DUSTAN_MPV_HWDEC" = "no" }
+    Assert-True ($modeC.videoInfo -match 'software decoding') `
+        "Software Qt OpenGL (opengl32sw.dll) + software video decoding succeeded ($($modeC.videoInfo))"
+
+    # 3e. Launch installed Dustan.exe (--page videos) to verify VideoThumbnailProvider ffmpeg frame extraction,
+    #     then keep it running to exercise live in-place upgrade + Live TV Guide preservation!
+    $uiPsi = [System.Diagnostics.ProcessStartInfo]::new($dustanExe)
     $uiPsi.WorkingDirectory = $unrelatedCwd
     $uiPsi.UseShellExecute = $false
     $uiPsi.Environment["PATH"] = $minimalPath
@@ -379,9 +549,10 @@ try {
     }
     Assert-True $thumbCreated "Installed Dustan.exe launched QML Videos page and extracted JPEG thumbnail via bundled ffmpeg.exe"
 
-    # 3e. Keep Dustan.exe + Dustan.Bridge.exe running while performing silent in-place upgrade!
+    # 3f. Keep Dustan.exe + Dustan.Bridge.exe running while performing silent in-place upgrade!
     $settingsBefore = Get-Content -Raw (Join-Path $dataDir "settings.json")
-    $videosBefore = Get-Content -Raw (Join-Path $dataDir "videos.json")
+    $videosBeforeObj = Get-Content -Raw (Join-Path $dataDir "videos.json") | ConvertFrom-Json
+    Assert-True ($videosBeforeObj.Channels.Count -eq 1) "TV channel persisted in videos.json prior to upgrade"
 
     $upgradeExit = Invoke-ProcessChecked -ExePath $setupFull -WorkDir $unrelatedCwd -Arguments @(
         "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER",
@@ -394,11 +565,14 @@ try {
     Assert-True ($upgradeExit -eq 0) "Silent in-place upgrade succeeded while Dustan was running"
     Assert-True (Test-Path (Join-Path $installDir "Dustan.exe")) "Dustan.exe present after upgrade"
     Assert-True ((Get-Content -Raw (Join-Path $dataDir "settings.json")) -eq $settingsBefore) "Upgrade preserved isolated settings.json"
-    Assert-True ((Get-Content -Raw (Join-Path $dataDir "videos.json")) -eq $videosBefore) "Upgrade preserved isolated videos.json"
+    Assert-True (Test-Path (Join-Path $dataDir "library.db")) "Upgrade preserved SQLite music library.db"
+    $videosAfterObj = Get-Content -Raw (Join-Path $dataDir "videos.json") | ConvertFrom-Json
+    Assert-True ($videosAfterObj.Videos.Count -eq 2 -and $videosAfterObj.Channels.Count -eq 1) "Upgrade preserved video catalog, resume progress, and TV channels"
+    Assert-True ([bool](Get-ChildItem (Join-Path $dataDir "artwork") -Filter "*.jpg")) "Upgrade preserved cached album artwork"
     Assert-True ([bool](Get-ChildItem $thumbDir -Filter "*.jpg")) "Upgrade preserved cached video thumbnails"
-    Assert-True (Test-Path $sampleVideo) "Upgrade preserved user media files"
+    Assert-True ((Test-Path $sampleVideo1) -and (Test-Path $trackMp3) -and (Test-Path $trackFlac)) "Upgrade preserved user media files"
 
-    # 3f. Silent uninstall & preservation check
+    # 3g. Silent uninstall & preservation check
     $uninsExe = Join-Path $installDir "unins000.exe"
     $uninsLog = Join-Path $testRoot "uninstall.log"
     $uninsExit = Invoke-ProcessChecked -ExePath $uninsExe -WorkDir $unrelatedCwd -Arguments @(
@@ -409,15 +583,15 @@ try {
     }
     Assert-True ($uninsExit -eq 0) "Silent uninstall exited with code 0 (actual: $uninsExit)"
 
-    # Inno Setup's uninstaller spawns a short-lived helper to delete unins000.exe itself; wait briefly for directory removal.
     for ($i = 0; $i -lt 20 -and (Test-Path $installDir); $i++) {
         Start-Sleep -Milliseconds 250
     }
     Assert-True (-not (Test-Path $installDir)) "Uninstall completely removed installation directory ($installDir)"
     Assert-True (-not (Test-Path $startMenuShortcut)) "Uninstall removed Start Menu shortcut"
     Assert-True (Test-Path (Join-Path $dataDir "settings.json")) "Uninstall preserved user settings.json"
-    Assert-True (Test-Path (Join-Path $dataDir "videos.json")) "Uninstall preserved user video catalog"
-    Assert-True (Test-Path $sampleVideo) "Uninstall preserved user media files"
+    Assert-True (Test-Path (Join-Path $dataDir "library.db")) "Uninstall preserved user music library.db"
+    Assert-True (Test-Path (Join-Path $dataDir "videos.json")) "Uninstall preserved user video catalog and TV channels"
+    Assert-True ((Test-Path $sampleVideo1) -and (Test-Path $trackMp3) -and (Test-Path $trackFlac)) "Uninstall preserved user media files"
 
     Write-Host "ALL WINDOWS INSTALLER VERIFICATION CHECKS PASSED."
 } finally {

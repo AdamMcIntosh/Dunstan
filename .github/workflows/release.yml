@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version without the v prefix (e.g. 1.0.1). Ignored when run from a tag."
+        description: "Release version without the v prefix (e.g. 2.0.1). Ignored when run from a tag."
         required: true
         type: string
       draft:
@@ -23,8 +23,46 @@ env:
   QT_VERSION: "6.8.3"
 
 jobs:
+  windows-media-deps:
+    name: Reproducible Windows media stack (mingw-w64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache built Windows media stack
+        id: media-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            deps/mpv
+            deps/ffmpeg
+            deps/media-src
+          key: win-repro-media-with-src-${{ hashFiles('scripts/build-windows-media-deps.sh') }}
+
+      - name: Cross-compile libmpv-2.dll, ffmpeg.exe, and ffprobe.exe from pinned sources
+        if: steps.media-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix \
+            binutils-mingw-w64-x86-64 nasm pkg-config cmake ninja-build meson \
+            python3-jinja2 python3-packaging gperf bison flex
+          ./scripts/build-windows-media-deps.sh \
+            --source-dir deps/media-src \
+            --mpv-out deps/mpv \
+            --ffmpeg-out deps/ffmpeg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-media-deps
+          path: |
+            deps/mpv
+            deps/ffmpeg
+            deps/media-src
+          if-no-files-found: error
+
   publish:
     name: Publish ${{ matrix.rid }}
+    needs: windows-media-deps
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -40,6 +78,15 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
+
+      - name: Fail on direct or transitive NuGet vulnerability advisories
+        shell: pwsh
+        run: |
+          $out = dotnet list Dustan.Tests/Dustan.Tests.csproj package --vulnerable --include-transitive
+          Write-Host ($out -join "`n")
+          if ($LASTEXITCODE -ne 0 -or ($out -join "`n") -match 'has the following vulnerable packages') {
+            throw "Vulnerable NuGet package detected in release dependency graph."
+          }
 
       - name: Resolve version
         id: version
@@ -57,13 +104,15 @@ jobs:
           fi
           echo "value=$VER" >> "$GITHUB_OUTPUT"
 
+      - uses: actions/download-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: windows-media-deps
+          path: .
+
       - name: Install libmpv and build tools (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ninja-build libmpv-dev libgl-dev libxkbcommon-dev
-
-      - name: Install libmpv and build tools (macOS)
-        if: runner.os == 'macOS'
-        run: brew install mpv ninja pkgconf
 
       - uses: jurplel/install-qt-action@v4
         with:
@@ -75,32 +124,29 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
 
-      - name: Cache pinned Windows media dependencies
+      - name: Cache third-party corresponding-source tarballs (Windows)
         if: runner.os == 'Windows'
         uses: actions/cache@v4
         with:
-          path: deps/cache
-          key: win-deps-${{ hashFiles('scripts/dependencies-windows.json') }}
+          path: deps/source-cache
+          key: win-sources-${{ hashFiles('scripts/dependencies-windows.json') }}
 
-      - name: Fetch pinned libmpv, Vulkan loader, and FFmpeg (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          ./scripts/fetch-libmpv-windows.ps1 -Destination deps/mpv -CacheDir deps/cache
-          ./scripts/fetch-ffmpeg-windows.ps1 -Destination deps/ffmpeg -CacheDir deps/cache
-
-      - name: Build, package, and verify installer (Windows)
+      - name: Build, package, verify installer, and collect complete release sources (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           WINDOWS_SIGN_COMMAND: ${{ secrets.WINDOWS_SIGN_COMMAND }}
         run: |
           $ver = "${{ steps.version.outputs.value }}"
+          New-Item -ItemType Directory -Force deps/source-cache | Out-Null
+          if (Test-Path deps/media-src) {
+            Get-ChildItem deps/media-src -File | ForEach-Object { Copy-Item -Force $_.FullName (Join-Path "deps/source-cache" $_.Name) }
+          }
           $signArgs = @()
           if ($env:WINDOWS_SIGN_COMMAND) { $signArgs += @("-SignCommand", $env:WINDOWS_SIGN_COMMAND) }
           ./scripts/package-windows.ps1 -Version $ver -MpvDir deps/mpv -FfmpegDir deps/ffmpeg @signArgs
           ./scripts/verify-windows-package.ps1 -StageDir artifacts/stage-win-x64/Dustan -SetupExe "artifacts/Dustan-$ver-Setup.exe"
-          ./scripts/collect-third-party-sources.ps1 -Version $ver -OutputDir artifacts
+          ./scripts/collect-third-party-sources.ps1 -Version $ver -OutputDir artifacts -CacheDir deps/source-cache
 
       - name: Build and package archive (Linux)
         if: runner.os != 'Windows'

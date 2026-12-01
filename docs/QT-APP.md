@@ -69,23 +69,24 @@ The app runs natively on Wayland and on X11. Hardware video decoding uses VA-API
 ## Windows build and installer path
 
 1. Install **Visual Studio 2022** (Desktop development with C++), the **.NET 8 SDK**, **Inno Setup 6**, and **Qt 6.8 LTS → MSVC 2022 64-bit** (including **Qt Image Formats** for WebP support; Qt Quick Controls, Effects, Shapes, Dialogs and SVG are in the standard Qt 6.8 install).
-2. Fetch the pinned, SHA-256-verified media dependencies (`scripts/dependencies-windows.json`) from an *x64 Native Tools* PowerShell:
+2. Build (or stage) the reproducible, SHA-256-pinned Windows media stack (`libmpv-2.dll`, `ffmpeg.exe`, `ffprobe.exe` via WSL2/Ubuntu `scripts/build-windows-media-deps.sh`) and generate `mpv.lib` from an *x64 Native Tools* PowerShell:
 
 ```powershell
-./scripts/fetch-libmpv-windows.ps1 -Destination deps/mpv     # pinned libmpv-2.dll + Khronos vulkan-1.dll + mpv.lib
-./scripts/fetch-ffmpeg-windows.ps1 -Destination deps/ffmpeg  # pinned LGPLv3 ffmpeg.exe + ffprobe.exe
+./scripts/fetch-libmpv-windows.ps1 -Destination deps/mpv     # builds/verifies reproducible libmpv-2.dll + mpv.lib
+./scripts/fetch-ffmpeg-windows.ps1 -Destination deps/ffmpeg  # verifies reproducible ffmpeg.exe + ffprobe.exe
 ```
 
-3. Build the self-contained stage, generate the LibVLC `plugins.dat` cache, audit PE imports, compile `Dustan-<version>-Setup.exe` (and portable `.zip`), and run isolated verification:
+3. Build the self-contained stage, prune LibVLC to the 79-plugin audio/container subset, generate `plugins.dat`, audit PE imports across all binaries, compile `Dustan-<version>-Setup.exe` (and portable `.zip`), and run isolated verification:
 
 ```powershell
 ./scripts/package-windows.ps1 -Version 2.0.0 -MpvDir deps/mpv -FfmpegDir deps/ffmpeg -QtPrefix C:\Qt\6.8.3\msvc2022_64
 ./scripts/verify-windows-package.ps1 -StageDir artifacts/stage-win-x64/Dustan -SetupExe artifacts/Dustan-2.0.0-Setup.exe
+./scripts/collect-third-party-sources.ps1 -Version 2.0.0 -OutputDir artifacts
 ```
 
 ### Windows installer notes
 
-- **Offline & self-contained:** `Dustan-<version>-Setup.exe` bundles Qt/QML plugins, `opengl32sw.dll`, `d3dcompiler_47.dll`, app-local MSVC C/C++ runtime DLLs, the self-contained `.NET 8` bridge, `LibVLC` (`VideoLAN.LibVLC.Windows` with pre-generated `plugins.dat`), `libmpv-2.dll`, `vulkan-1.dll`, `ffmpeg.exe`, `ffprobe.exe`, and third-party license notices under `LICENSES\`. It never modifies `PATH`.
+- **Offline & self-contained:** `Dustan-<version>-Setup.exe` bundles Qt/QML plugins, `opengl32sw.dll`, `d3dcompiler_47.dll`, app-local MSVC C/C++ runtime DLLs, the self-contained `.NET 8` bridge (`SkiaSharp` + `TagLibSharp` + `SQLite`), `LibVLC` (`VideoLAN.LibVLC.Windows` 79-plugin audio subset with pre-generated `plugins.dat`), reproducible `libmpv-2.dll`, `ffmpeg.exe`, `ffprobe.exe`, `LICENSE.txt` (`GPL-3.0-or-later`), and third-party license notices under `LICENSES\`. It never modifies `PATH`.
 - **Install modes & data preservation:** Defaults to per-user installation (`%LOCALAPPDATA%\Programs\Dustan`) without UAC elevation, with an optional all-users mode (`C:\Program Files\Dustan` via dialog or `/ALLUSERS`). Upgrades and uninstalls only touch installer-owned files inside `{app}` and preserve user settings and indexes in `%LOCALAPPDATA%\Dustan` and `HKCU\Software\Dustan`.
 - **Optional Authenticode signing:** Pass `-SignCommand` (with `$f` as the file placeholder) to `package-windows.ps1` or set `WINDOWS_SIGN_COMMAND` in GitHub Actions secrets to sign inner binaries, the uninstaller, and `Dustan-<version>-Setup.exe`. Note that Authenticode signing establishes publisher identity and lets reputation accumulate across versions, but newly issued certificates (including cloud signing services and EV certificates) do not automatically bypass initial Microsoft Defender SmartScreen warnings until download reputation builds.
 - **CI checks vs. clean Windows VM testing:** `verify-windows-package.ps1` audits PE imports (`dumpbin /dependents`) against an explicit OS-DLL allowlist and exercises silent install, launch, `ffprobe` scanning, `ffmpeg` thumbnailing, upgrade, and uninstall under a stripped `PATH` and Unicode/spaced paths. However, because CI/developer machines already have system-wide runtimes and drivers in `System32`, final release sign-off must include offline verification in a clean Windows 10/11 VM using [docs/WINDOWS-VM-VERIFICATION.md](WINDOWS-VM-VERIFICATION.md).

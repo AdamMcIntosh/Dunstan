@@ -1,9 +1,14 @@
-Dustan — Third-Party Software Notices and Licenses
-==================================================
+Dustan — License and Third-Party Software Notices
+=================================================
 
-Dustan incorporates or distributes the following third-party open-source and
-redistributable components. Full license texts are located alongside this file
-in the LICENSES directory.
+Dustan itself (Dustan.Qt, Dustan.Bridge, Dustan.Core, and associated build and
+packaging scripts) is Copyright (C) 2026 Adam McIntosh and is free software
+licensed under the GNU General Public License v3.0 or later (GPL-3.0-or-later) —
+see ../LICENSE.txt and GPL-3.0.txt.
+
+Dustan also incorporates or distributes the following third-party open-source and
+redistributable components, which retain their own copyright notices and license
+terms. Full license texts are located alongside this file in the LICENSES directory.
 
 1. Qt 6 (6.8.3)
    - Modules: Qt6Core, Qt6Gui, Qt6Qml, Qt6Quick, Qt6QuickControls2, Qt6QuickLayouts,
@@ -13,70 +18,65 @@ in the LICENSES directory.
    - License: GNU Lesser General Public License v3.0 (LGPL-3.0-only) — see LGPL-3.0.txt
      and GPL-3.0.txt. Qt libraries are dynamically linked as separate shared libraries
      (.dll) and may be replaced with interface-compatible versions.
-   - Source: https://download.qt.io/archive/qt/6.8/6.8.3/submodules/
+   - Source: archived in Dustan-<version>-third-party-sources.zip (qtbase, qtdeclarative,
+     qtsvg, qtimageformats 6.8.3).
 
 2. Mesa Software OpenGL Rasterizer (opengl32sw.dll)
    - Copyright (C) Brian Paul, Mesa 3D Graphics Library contributors.
    - License: MIT / Khronos — distributed with Qt 6 for Windows OpenGL fallback.
 
-3. libmpv (libmpv-2.dll — mpv v0.42.0-38-gbcde6b93c / 20261111-git-bcde6b93cc)
-   - Copyright (C) mpv developers and FFmpeg developers.
-   - Build recipe: shinchiro/mpv-winbuild-cmake (release tag 20261111, built with GPLv3
-     and FFmpeg N-128766-gcd4e96eb3)
+3. libmpv (libmpv-2.dll — mpv v0.42.0 + FFmpeg n9.1) & FFmpeg/ffprobe CLI Tools
+   - Built reproducibly from 22 SHA-256-pinned upstream release archives via
+     scripts/build-windows-media-deps.sh:
+     mpv v0.42.0, FFmpeg n9.1, libplacebo v7.387.0 (with glad, fast_float, and
+     Vulkan-Headers), libass 0.17.4, harfbuzz 10.4.0, freetype 2.13.3,
+     fribidi 1.0.16, lcms2 2.17, xxHash v0.8.4, dav1d 1.5.1, libogg 1.3.5,
+     libvorbis 1.3.7, opus 1.5.2, lame 3.100, x264 0.164.r3108, uchardet 0.0.8,
+     nv-codec-headers n13.1.15.0, libiconv 1.18, and zlib 1.3.1, linked with
+     MinGW-w64 / GCC runtime libraries under the GCC Runtime Library Exception.
+   - Copyright (C) mpv developers, FFmpeg developers, and respective library authors.
    - License: GNU General Public License v3.0 or later (GPL-3.0-or-later) — see GPL-3.0.txt.
-   - Corresponding source information: see SOURCE-OFFER.txt.
+   - Complete Corresponding Source: archived in Dustan-<version>-third-party-sources.zip
+     (see SOURCE-OFFER.txt).
 
-4. Khronos / LunarG Vulkan Loader Runtime (vulkan-1.dll — 1.4.363.0)
-   - Copyright (c) 2015-2026 The Khronos Group Inc., LunarG, Inc., Valve Corporation.
-   - License: Apache License 2.0 and MIT — see VulkanRT-License.txt.
-   - Source: https://github.com/KhronosGroup/Vulkan-Loader/tree/vulkan-sdk-1.4.363.0
-
-5. FFmpeg & ffprobe CLI Tools (ffmpeg.exe, ffprobe.exe — n9.1-7-gb19b76de55)
-   - Copyright (c) 2000-2026 the FFmpeg developers.
-   - Build recipe: BtbN/FFmpeg-Builds (release tag autobuild-2026-11-30-12-45, win64-lgpl-9.1,
-     configured with --enable-version3 and without --enable-gpl)
-   - Invoked as separate out-of-process command-line executables for media duration
-     probing and thumbnail extraction.
-   - License: GNU Lesser General Public License v3.0 or later (LGPL-3.0-or-later) —
-     see LGPL-3.0.txt and GPL-3.0.txt.
-   - Corresponding source information: see SOURCE-OFFER.txt.
-
-6. LibVLC (VideoLAN.LibVLC.Windows 3.0.21) & LibVLCSharp (3.9.4)
+4. LibVLC (VideoLAN.LibVLC.Windows 3.0.21 — audio/container plugin subset) & LibVLCSharp (3.9.4)
    - Copyright (C) 1998-2024 VideoLAN and VLC authors.
-   - License: libvlc.dll, libvlccore.dll, LibVLCSharp.dll, and 318 of the 320 plugins in
-     bridge/libvlc/win-x64/plugins/ are licensed under GNU Lesser General Public License
-     v2.1 or later (LGPL-2.1-or-later — see LGPL-2.1.txt). Two shipped plugin DLLs
-     (codec/libx26410b_plugin.dll and lua/liblua_plugin.dll) are licensed under GNU
-     General Public License v2.0 or later (GPL-2.0-or-later — see GPL-2.0.txt).
-   - Source: https://download.videolan.org/pub/videolan/vlc/3.0.21/vlc-3.0.21.tar.xz
-     and https://code.videolan.org/videolan/LibVLCSharp/-/archive/3.9.4/LibVLCSharp-3.9.4.tar.gz
+   - License: libvlc.dll, libvlccore.dll, LibVLCSharp.dll, and all 79 shipped audio,
+     container, access, and output plugins under bridge/libvlc/win-x64/plugins/ are
+     licensed under GNU Lesser General Public License v2.1 or later (LGPL-2.1-or-later —
+     see LGPL-2.1.txt). Unused video/encoder/Lua plugins are excluded from the package.
+   - Complete Corresponding Source (vlc-3.0.21.tar.xz, LibVLCSharp-3.9.4.tar.gz, and all
+     17 statically linked VLC contrib tarballs): archived in
+     Dustan-<version>-third-party-sources.zip.
 
-7. TagLibSharp (2.3.0)
+5. TagLibSharp (2.3.0)
    - Copyright (C) 2006-2007 Brian Nickel; Copyright (C) 2009-2020 Gabriel Burt and contributors.
-   - License: GNU Lesser General Public License v2.1 (LGPL-2.1-only) — see LGPL-2.1.txt.
-   - Source: https://github.com/mono/taglib-sharp/releases/tag/TaglibSharp-2.3.0.0
+   - License: GNU Lesser General Public License v2.1 (LGPL-2.1-only; convertible to
+     GPL-2.0-or-later under Section 3) — see LGPL-2.1.txt.
+   - Source: TaglibSharp-2.3.0.0.tar.gz in Dustan-<version>-third-party-sources.zip.
 
-8. SixLabors.ImageSharp (3.1.12)
-   - Copyright (c) Six Labors.
-   - License: Six Labors Split License Version 1.0 (Apache License 2.0 for qualifying
-     open-source/source-available software or direct consumers under the 1M USD annual
-     gross revenue threshold; commercial license otherwise).
-   - Source: https://github.com/SixLabors/ImageSharp/tree/v3.1.12
+6. SkiaSharp (4.158.0)
+   - Copyright (c) .NET Foundation and Contributors; Google Inc. (Skia).
+   - License: MIT License — see SkiaSharp-LICENSE.txt and SkiaSharp-THIRD-PARTY-NOTICES.txt.
+   - Source: SkiaSharp-4.158.0-c332e46b6d.tar.gz in Dustan-<version>-third-party-sources.zip.
 
-9. .NET 8 Runtime, Microsoft.Data.Sqlite (8.0.34), and SQLite (e_sqlite3.dll — 2.1.13)
+7. .NET 8 Runtime, Microsoft.Data.Sqlite (8.0.34), SQLitePCLRaw (2.1.13), and SQLite
    - .NET Runtime & Microsoft.Data.Sqlite: Copyright (c) .NET Foundation and Contributors,
      licensed under the MIT License (https://github.com/dotnet/runtime,
      https://github.com/dotnet/efcore).
    - SQLitePCLRaw: Copyright (c) Eric Sink, licensed under the Apache License 2.0.
-   - SQLite: Public Domain (https://www.sqlite.org/copyright.html).
+   - SQLite (e_sqlite3.dll): Public Domain (https://www.sqlite.org/copyright.html).
 
-10. Microsoft Visual C++ Runtime & DirectX Shader Compiler Libraries
-    - Files: vcruntime140*.dll, msvcp140*.dll, concrt140.dll, d3dcompiler_47.dll,
-      dxcompiler.dll, dxil.dll
-    - Copyright (c) Microsoft Corporation. Redistributed app-locally as Distributable
-      Code under the Microsoft Visual Studio License Terms and Windows SDK License Terms
-      (DirectX Shader Compiler is also open-sourced under Apache-2.0 WITH LLVM-exception).
+8. Microsoft Visual C++ Runtime & DirectX Shader Compiler System Libraries
+   - Files: vcruntime140*.dll, msvcp140*.dll, concrt140.dll, d3dcompiler_47.dll,
+     dxcompiler.dll, dxil.dll
+   - Copyright (c) Microsoft Corporation. Unmodified compiler/SDK runtime System Libraries
+     redistributed app-locally under the Microsoft Visual Studio License Terms and Windows
+     SDK License Terms (DirectX Shader Compiler is also licensed under Apache-2.0 WITH
+     LLVM-exception). These files are excluded from GPL licensing as System Libraries under
+     GPLv3 Section 1.
 
-11. Inter Typeface
-    - Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter).
-    - License: SIL Open Font License 1.1 — see Inter-LICENSE.txt.
+9. Inter Typeface
+   - Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter).
+   - License: SIL Open Font License 1.1 — see Inter-LICENSE.txt. The Inter font files are
+     governed solely by SIL OFL 1.1 and are not relicensed under the GPL.

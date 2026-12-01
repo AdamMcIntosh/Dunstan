@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.21)
 
 project(Dustan VERSION 2.0.0 DESCRIPTION "NAS music and video player" LANGUAGES CXX)
@@ -248,6 +249,7 @@ if(WIN32)
                 install(PROGRAMS ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS} DESTINATION "${DUSTAN_APP_DIR}/bridge")
             endif()
         endif()
+        install(FILES ../LICENSE DESTINATION ${DUSTAN_APP_DIR} RENAME LICENSE.txt)
         install(DIRECTORY packaging/licenses/ DESTINATION "${DUSTAN_APP_DIR}/LICENSES")
         install(FILES fonts/Inter-LICENSE.txt DESTINATION "${DUSTAN_APP_DIR}/LICENSES")
     endif()

@@ -1,83 +1,59 @@
 <#
 .SYNOPSIS
-  Downloads the pinned Windows x64 libmpv build and Khronos Vulkan Loader runtime
-  defined in scripts/dependencies-windows.json, verifies their SHA-256 digests,
-  and generates the MSVC import library mpv.lib next to libmpv-2.dll.
+  SPDX-License-Identifier: GPL-3.0-or-later
+  Ensures the reproducible Windows x64 libmpv build (mpv v0.42.0 + FFmpeg n9.1,
+  compiled from SHA-256-pinned sources by scripts/build-windows-media-deps.sh) is
+  present, verifies BUILD-PROVENANCE.json hashes, and generates the MSVC import
+  library mpv.lib next to libmpv-2.dll.
 
 .EXAMPLE
   ./scripts/fetch-libmpv-windows.ps1 -Destination deps/mpv
 #>
 param(
     [string]$Destination = "deps/mpv",
-    [string]$CacheDir = "",
-    [string]$ManifestPath = (Join-Path $PSScriptRoot "dependencies-windows.json")
+    [string]$FfmpegDestination = "deps/ffmpeg",
+    [string]$SourceCacheDir = "deps/media-src"
 )
 $ErrorActionPreference = "Stop"
 
-function Resolve-CMake {
-    $cmd = Get-Command cmake -ErrorAction SilentlyContinue
-    if ($cmd) { return $cmd.Source }
-    $vsCmake = Get-ChildItem "C:\Program Files\Microsoft Visual Studio" -Recurse -Filter "cmake.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($vsCmake) { return $vsCmake.FullName }
-    throw "cmake.exe not found. Install CMake or Visual Studio CMake tools."
-}
+$repoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
+$destFull = if ([System.IO.Path]::IsPathRooted($Destination)) { $Destination } else { Join-Path $repoRoot $Destination }
+$ffFull = if ([System.IO.Path]::IsPathRooted($FfmpegDestination)) { $FfmpegDestination } else { Join-Path $repoRoot $FfmpegDestination }
+$srcFull = if ([System.IO.Path]::IsPathRooted($SourceCacheDir)) { $SourceCacheDir } else { Join-Path $repoRoot $SourceCacheDir }
 
-function Fetch-VerifiedArchive([psobject]$Spec, [string]$DownloadDir) {
-    New-Item -ItemType Directory -Force $DownloadDir | Out-Null
-    $archive = Join-Path $DownloadDir $Spec.fileName
-    $expected = $Spec.sha256.ToLowerInvariant()
-    if (Test-Path $archive) {
-        $existing = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($existing -eq $expected) {
-            Write-Host "Using cached $($Spec.fileName) (SHA-256 verified)"
-            return $archive
-        }
-        Write-Warning "Cached $($Spec.fileName) hash mismatch ($existing != $expected); re-downloading."
-        Remove-Item -Force $archive
+function Convert-ToWslPath([string]$WinPath) {
+    $full = [System.IO.Path]::GetFullPath($WinPath)
+    if ($full -match '^([A-Za-z]):\\(.*)$') {
+        $drive = $Matches[1].ToLowerInvariant()
+        $rest = $Matches[2] -replace '\\','/'
+        return "/mnt/$drive/$rest"
     }
-    Write-Host "Downloading $($Spec.fileName) from $($Spec.url)"
-    Invoke-WebRequest -Uri $Spec.url -OutFile $archive
-    $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($actual -ne $expected) {
-        Remove-Item -Force $archive -ErrorAction SilentlyContinue
-        throw "SHA-256 verification failed for $($Spec.fileName): expected $expected, got $actual"
-    }
-    return $archive
+    throw "Cannot convert path to WSL path: $WinPath"
 }
-
-function Extract-Archive([string]$ArchivePath, [string]$OutDir, [string]$CMakeExe) {
-    New-Item -ItemType Directory -Force $OutDir | Out-Null
-    $sevenZip = Get-Command 7z -ErrorAction SilentlyContinue
-    if ($sevenZip) {
-        & $sevenZip.Source x $ArchivePath "-o$OutDir" -y | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "7z failed extracting $ArchivePath" }
-    } else {
-        & $CMakeExe -E chdir $OutDir $CMakeExe -E tar xf $ArchivePath
-        if ($LASTEXITCODE -ne 0) { throw "cmake -E tar failed extracting $ArchivePath" }
-    }
-}
-
-$manifest = Get-Content -Raw $ManifestPath | ConvertFrom-Json
-$cmakeExe = Resolve-CMake
-$destFull = [System.IO.Path]::GetFullPath($Destination)
-$dlDir = if ($CacheDir) { [System.IO.Path]::GetFullPath($CacheDir) } else { $destFull }
-
-$mpvArchive = Fetch-VerifiedArchive -Spec $manifest.libmpv -DownloadDir $dlDir
-Extract-Archive -ArchivePath $mpvArchive -OutDir $destFull -CMakeExe $cmakeExe
 
 $dll = Join-Path $destFull "libmpv-2.dll"
-if (-not (Test-Path $dll)) { throw "libmpv-2.dll not found after extracting $($manifest.libmpv.fileName)" }
+$provFile = Join-Path $destFull "BUILD-PROVENANCE.json"
 
-# libmpv-2.dll hard-imports vulkan-1.dll; stage the official Khronos/LunarG loader alongside it
-# so Dustan starts cleanly on Windows installations without third-party GPU drivers.
-$vkArchive = Fetch-VerifiedArchive -Spec $manifest.vulkanLoader -DownloadDir $dlDir
-$vkTemp = Join-Path $destFull "_vulkan_extract"
-if (Test-Path $vkTemp) { Remove-Item -Recurse -Force $vkTemp }
-Extract-Archive -ArchivePath $vkArchive -OutDir $vkTemp -CMakeExe $cmakeExe
-$vkDll = Join-Path $vkTemp "$($manifest.vulkanLoader.extractedSubdir)\x64\vulkan-1.dll"
-if (-not (Test-Path $vkDll)) { throw "vulkan-1.dll not found in $($manifest.vulkanLoader.fileName)" }
-Copy-Item -Force $vkDll (Join-Path $destFull "vulkan-1.dll")
-Remove-Item -Recurse -Force $vkTemp
+if (-not (Test-Path $dll) -or -not (Test-Path $provFile)) {
+    $wslCmd = Get-Command wsl.exe -ErrorAction SilentlyContinue
+    if (-not $wslCmd) {
+        throw "Reproducible libmpv-2.dll is not pre-staged in $destFull and wsl.exe is unavailable to run scripts/build-windows-media-deps.sh."
+    }
+    New-Item -ItemType Directory -Force $destFull, $ffFull, $srcFull | Out-Null
+    $scriptWsl = Convert-ToWslPath (Join-Path $PSScriptRoot "build-windows-media-deps.sh")
+    $srcWsl = Convert-ToWslPath $srcFull
+    $mpvWsl = Convert-ToWslPath $destFull
+    $ffWsl = Convert-ToWslPath $ffFull
+    Write-Host "Building reproducible libmpv-2.dll and FFmpeg via WSL ($scriptWsl)..."
+    & wsl.exe -- bash $scriptWsl --source-dir $srcWsl --mpv-out $mpvWsl --ffmpeg-out $ffWsl
+    if ($LASTEXITCODE -ne 0) { throw "build-windows-media-deps.sh failed ($LASTEXITCODE)" }
+}
+
+$prov = Get-Content -Raw $provFile | ConvertFrom-Json
+$actualSha = (Get-FileHash $dll -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($actualSha -ne $prov.outputs.'libmpv-2.dll'.ToLowerInvariant()) {
+    throw "libmpv-2.dll SHA-256 ($actualSha) does not match BUILD-PROVENANCE.json ($($prov.outputs.'libmpv-2.dll'))"
+}
 
 $dumpbinCmd = Get-Command dumpbin -ErrorAction SilentlyContinue
 $libCmd = Get-Command lib -ErrorAction SilentlyContinue
@@ -102,4 +78,4 @@ if (-not $exports) { throw "Could not read mpv_* exports from $dll" }
 
 & $libExe /nologo "/def:$def" /machine:x64 "/out:$(Join-Path $destFull 'mpv.lib')"
 if ($LASTEXITCODE -ne 0) { throw "lib.exe failed generating mpv.lib" }
-Write-Host "libmpv ($($manifest.libmpv.version)) and vulkan-1.dll ($($manifest.vulkanLoader.version)) ready in $destFull"
+Write-Host "Reproducible libmpv-2.dll (sha256=$actualSha) and mpv.lib ready in $destFull"

@@ -1,8 +1,5 @@
 using Dustan.Models;
 using Dustan.Services;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Formats.Jpeg;
-using SixLabors.ImageSharp.Processing;
 
 namespace Dustan.Bridge;
 
@@ -28,16 +25,14 @@ internal static class CoverArt
             var bytes = (string.IsNullOrEmpty(album.FolderPath) ? null : ArtworkCache.TryReadFolderArt(album.FolderPath))
                 ?? (firstTrackPath() is { } track ? TagReader.ReadArtwork(track) : null);
             if (bytes is null) return thumbnail;
-            using var image = Image.Load(bytes);
-            if (image.Width > MaxSize || image.Height > MaxSize)
-                image.Mutate(x => x.Resize(new ResizeOptions { Size = new Size(MaxSize, MaxSize), Mode = ResizeMode.Max }));
+            var jpegBytes = ArtworkCache.ResizeToJpegBytes(bytes, MaxSize, quality: 90);
             Directory.CreateDirectory(directory);
             var temp = target + ".tmp";
-            image.SaveAsJpeg(temp, new JpegEncoder { Quality = 90 });
+            File.WriteAllBytes(temp, jpegBytes);
             File.Move(temp, target, overwrite: true);
             return target;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ImageFormatException or NotSupportedException or UnknownImageFormatException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)
         {
             return thumbnail;
         }

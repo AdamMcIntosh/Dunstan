@@ -1,8 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Formats.Jpeg;
-using SixLabors.ImageSharp.Processing;
+using SkiaSharp;
 
 namespace Dustan.Services;
 
@@ -102,7 +100,7 @@ public static class ArtworkCache
 
         try
         {
-            await WriteJpegThumbnailAsync(source, dest, 256, cancellationToken).ConfigureAwait(false);
+            await WriteJpegThumbnailAsync(source, dest, 256, 85, cancellationToken).ConfigureAwait(false);
             return File.Exists(dest) ? dest : null;
         }
         catch
@@ -147,23 +145,116 @@ public static class ArtworkCache
         return null;
     }
 
+    /// <summary>
+    /// Decodes an image buffer, applies EXIF orientation (1..8), composites any alpha
+    /// channel onto a solid dark surface, proportionally downscales to <paramref name="maxEdge"/>
+    /// (without upscaling smaller images), and encodes as JPEG.
+    /// </summary>
+    public static byte[] ResizeToJpegBytes(byte[] imageBytes, int maxEdge, int quality)
+    {
+        ArgumentNullException.ThrowIfNull(imageBytes);
+        using var skData = SKData.CreateCopy(imageBytes);
+        using var codec = SKCodec.Create(skData)
+            ?? throw new InvalidDataException("Unsupported or corrupt image data.");
+
+        var origin = codec.EncodedOrigin;
+        var decodeInfo = new SKImageInfo(codec.Info.Width, codec.Info.Height, SKColorType.Rgba8888, SKAlphaType.Premul);
+        using var decoded = SKBitmap.Decode(codec, decodeInfo)
+            ?? throw new InvalidDataException("Failed to decode image bitmap.");
+
+        var swapAxes = origin is SKEncodedOrigin.LeftTop
+            or SKEncodedOrigin.RightTop
+            or SKEncodedOrigin.RightBottom
+            or SKEncodedOrigin.LeftBottom;
+
+        var orientedW = swapAxes ? decoded.Height : decoded.Width;
+        var orientedH = swapAxes ? decoded.Width : decoded.Height;
+        if (orientedW <= 0 || orientedH <= 0)
+        {
+            throw new InvalidDataException("Image has invalid dimensions.");
+        }
+
+        var longest = Math.Max(orientedW, orientedH);
+        var targetW = orientedW;
+        var targetH = orientedH;
+        if (longest > maxEdge)
+        {
+            var scale = maxEdge / (double)longest;
+            targetW = Math.Max(1, (int)Math.Round(orientedW * scale));
+            targetH = Math.Max(1, (int)Math.Round(orientedH * scale));
+        }
+
+        // First render into an oriented full-size or directly scaled opaque surface so both
+        // EXIF orientation and PNG/WebP transparency compositing happen cleanly in one pass.
+        var targetInfo = new SKImageInfo(targetW, targetH, SKColorType.Rgba8888, SKAlphaType.Opaque);
+        using var surface = SKSurface.Create(targetInfo)
+            ?? throw new InvalidOperationException("Failed to allocate image surface.");
+
+        var canvas = surface.Canvas;
+        canvas.Clear(SKColors.Black);
+
+        var sx = targetW / (float)orientedW;
+        var sy = targetH / (float)orientedH;
+        canvas.Scale(sx, sy);
+
+        ApplyOriginTransform(canvas, origin, decoded.Width, decoded.Height);
+
+        using var image = SKImage.FromBitmap(decoded);
+        canvas.DrawImage(image, 0, 0, new SKSamplingOptions(SKCubicResampler.Mitchell));
+        canvas.Flush();
+
+        using var outputImage = surface.Snapshot();
+        using var encoded = outputImage.Encode(SKEncodedImageFormat.Jpeg, Math.Clamp(quality, 1, 100))
+            ?? throw new InvalidOperationException("Failed to encode JPEG image.");
+        return encoded.ToArray();
+    }
+
+    private static void ApplyOriginTransform(SKCanvas canvas, SKEncodedOrigin origin, int rawWidth, int rawHeight)
+    {
+        switch (origin)
+        {
+            case SKEncodedOrigin.TopLeft:
+                break;
+            case SKEncodedOrigin.TopRight:
+                canvas.Translate(rawWidth, 0);
+                canvas.Scale(-1, 1);
+                break;
+            case SKEncodedOrigin.BottomRight:
+                canvas.Translate(rawWidth, rawHeight);
+                canvas.RotateDegrees(180);
+                break;
+            case SKEncodedOrigin.BottomLeft:
+                canvas.Translate(0, rawHeight);
+                canvas.Scale(1, -1);
+                break;
+            case SKEncodedOrigin.LeftTop:
+                canvas.Scale(-1, 1);
+                canvas.RotateDegrees(90);
+                break;
+            case SKEncodedOrigin.RightTop:
+                canvas.Translate(rawHeight, 0);
+                canvas.RotateDegrees(90);
+                break;
+            case SKEncodedOrigin.RightBottom:
+                canvas.Translate(rawHeight, rawWidth);
+                canvas.Scale(1, -1);
+                canvas.RotateDegrees(90);
+                break;
+            case SKEncodedOrigin.LeftBottom:
+                canvas.Translate(0, rawWidth);
+                canvas.RotateDegrees(-90);
+                break;
+        }
+    }
+
     private static async Task WriteJpegThumbnailAsync(
         byte[] imageBytes,
         string destinationPath,
         int maxEdge,
+        int quality,
         CancellationToken cancellationToken)
     {
-        using var image = Image.Load(imageBytes);
-        var longest = Math.Max(image.Width, image.Height);
-        if (longest > maxEdge)
-        {
-            var scale = maxEdge / (double)longest;
-            var width = Math.Max(1, (int)Math.Round(image.Width * scale));
-            var height = Math.Max(1, (int)Math.Round(image.Height * scale));
-            image.Mutate(ctx => ctx.Resize(width, height));
-        }
-
-        await image.SaveAsJpegAsync(destinationPath, new JpegEncoder { Quality = 85 }, cancellationToken)
-            .ConfigureAwait(false);
+        var jpegBytes = ResizeToJpegBytes(imageBytes, maxEdge, quality);
+        await File.WriteAllBytesAsync(destinationPath, jpegBytes, cancellationToken).ConfigureAwait(false);
     }
 }
