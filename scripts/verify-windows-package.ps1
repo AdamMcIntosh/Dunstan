@@ -196,6 +196,14 @@ $unrelatedCwd = Join-Path $testRoot "Unrelated Working Dir Юникод"
 $dataDir = Join-Path $testRoot "IsolatedData Café"
 $mediaDir = Join-Path $testRoot "Media Library Vidéos\Show Name\Season 1"
 $startMenuShortcut = Join-Path ([Environment]::GetFolderPath("Programs")) "Dustan.lnk"
+if (Test-Path $startMenuShortcut) {
+    try {
+        $existingTarget = (New-Object -ComObject WScript.Shell).CreateShortcut($startMenuShortcut).TargetPath
+        if ($existingTarget -match 'dustan-pkg-verify-') {
+            Remove-Item -Force $startMenuShortcut -ErrorAction SilentlyContinue
+        }
+    } catch {}
+}
 $shortcutExistedBefore = Test-Path $startMenuShortcut
 $shortcutBackup = Join-Path $testRoot "Dustan-shortcut-backup.lnk"
 
@@ -376,7 +384,8 @@ try {
     $videosBefore = Get-Content -Raw (Join-Path $dataDir "videos.json")
 
     $upgradeExit = Invoke-ProcessChecked -ExePath $setupFull -WorkDir $unrelatedCwd -Arguments @(
-        "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/CLOSEAPPLICATIONS",
+        "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER",
+        "/CLOSEAPPLICATIONS", "/FORCECLOSEAPPLICATIONS",
         "/DIR=$installDir"
     )
     if ($uiProc -and -not $uiProc.HasExited) {
@@ -391,10 +400,14 @@ try {
 
     # 3f. Silent uninstall & preservation check
     $uninsExe = Join-Path $installDir "unins000.exe"
+    $uninsLog = Join-Path $testRoot "uninstall.log"
     $uninsExit = Invoke-ProcessChecked -ExePath $uninsExe -WorkDir $unrelatedCwd -Arguments @(
-        "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
+        "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=$uninsLog"
     )
-    Assert-True ($uninsExit -eq 0) "Silent uninstall exited with code 0"
+    if ($uninsExit -ne 0 -and (Test-Path $uninsLog)) {
+        Get-Content $uninsLog -Tail 40 | ForEach-Object { Write-Warning $_ }
+    }
+    Assert-True ($uninsExit -eq 0) "Silent uninstall exited with code 0 (actual: $uninsExit)"
 
     # Inno Setup's uninstaller spawns a short-lived helper to delete unins000.exe itself; wait briefly for directory removal.
     for ($i = 0; $i -lt 20 -and (Test-Path $installDir); $i++) {
@@ -418,6 +431,14 @@ try {
         Start-Sleep -Seconds 1
     }
 
+    $uninstKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{B9D74C38-6E42-4D9A-9F53-81E3A5C8D410}_is1"
+    if (Test-Path $uninstKey) {
+        $loc = (Get-ItemProperty $uninstKey -Name "Inno Setup: App Path" -ErrorAction SilentlyContinue)."Inno Setup: App Path"
+        if ($loc -and $loc.StartsWith($testRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+            Remove-Item -Recurse -Force $uninstKey -ErrorAction SilentlyContinue
+        }
+    }
+
     if (-not $regExistedBefore) {
         Remove-Item -Recurse -Force $regPath -ErrorAction SilentlyContinue
     } elseif (Test-Path $regBackupFile) {
@@ -425,6 +446,8 @@ try {
     }
     if ($shortcutExistedBefore -and (Test-Path $shortcutBackup)) {
         Copy-Item -Force $shortcutBackup $startMenuShortcut
+    } elseif (-not $shortcutExistedBefore) {
+        Remove-Item -Force $startMenuShortcut -ErrorAction SilentlyContinue
     }
     Start-Sleep -Milliseconds 500
     Remove-Item -Recurse -Force $testRoot -ErrorAction SilentlyContinue

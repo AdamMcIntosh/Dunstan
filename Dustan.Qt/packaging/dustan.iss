@@ -48,7 +48,6 @@ VersionInfoTextVersion={#AppVersion}
 VersionInfoDescription=Dustan Setup
 VersionInfoProductName=Dustan
 VersionInfoProductVersion={#NumericVersion}
-AppMutex=DustanAppInstanceMutex
 CloseApplications=yes
 CloseApplicationsFilter=*.exe,*.dll
 RestartApplications=no
@@ -96,3 +95,78 @@ Type: dirifempty; Name: "{app}\bridge\libvlc\win-x64"
 Type: dirifempty; Name: "{app}\bridge\libvlc"
 Type: dirifempty; Name: "{app}\bridge"
 Type: dirifempty; Name: "{app}"
+
+[Code]
+const
+  WM_CLOSE = $0010;
+
+function IsSilentMode(): Boolean;
+begin
+  if IsUninstaller() then
+    Result := UninstallSilent()
+  else
+    Result := WizardSilent();
+end;
+
+procedure WaitForGracefulShutdown();
+var
+  Wnd: HWND;
+  Elapsed: Integer;
+  BridgeExe: String;
+  ResultCode: Integer;
+begin
+  if CheckForMutexes('DustanAppInstanceMutex') then
+  begin
+    Wnd := FindWindowByWindowName('Dustan');
+    if Wnd <> 0 then
+      PostMessage(Wnd, WM_CLOSE, 0, 0);
+
+    Elapsed := 0;
+    while CheckForMutexes('DustanAppInstanceMutex') and (Elapsed < 6000) do
+    begin
+      Sleep(200);
+      Elapsed := Elapsed + 200;
+    end;
+  end;
+
+  { Give Dustan.Bridge.exe a brief window after UI exit to finish flushing SQLite and release DLL locks. }
+  BridgeExe := ExpandConstant('{app}\bridge\Dustan.Bridge.exe');
+  if FileExists(BridgeExe) then
+  begin
+    Elapsed := 0;
+    while (Elapsed < 3000) and not RenameFile(BridgeExe, BridgeExe) do
+    begin
+      Sleep(200);
+      Elapsed := Elapsed + 200;
+    end;
+    if IsSilentMode() and not RenameFile(BridgeExe, BridgeExe) then
+      Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM Dustan.exe /IM Dustan.Bridge.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if WizardSilent() then
+    WaitForGracefulShutdown();
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+    WaitForGracefulShutdown();
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  Result := True;
+  if UninstallSilent() then
+    WaitForGracefulShutdown();
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    WaitForGracefulShutdown();
+end;
+
