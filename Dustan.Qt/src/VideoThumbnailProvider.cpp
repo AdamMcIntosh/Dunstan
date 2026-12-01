@@ -16,6 +16,10 @@
 #include <QRunnable>
 #include <QStandardPaths>
 
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
+
 namespace {
 
 QMutex s_dirMutex;
@@ -32,13 +36,25 @@ QString cacheDirectory()
 
 QString ffmpegExecutable()
 {
-    static const QString path = [] {
-        const auto bundled = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("ffmpeg"));
-        if (QFileInfo(bundled).isExecutable() || QFileInfo(bundled + QStringLiteral(".exe")).isExecutable())
-            return bundled;
-        return QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
-    }();
-    return path;
+    if (const auto fromEnv = qEnvironmentVariable("DUSTAN_FFMPEG"); !fromEnv.isEmpty() && QFileInfo::exists(fromEnv))
+        return QDir::cleanPath(fromEnv);
+    const QDir appDir(QCoreApplication::applicationDirPath());
+#ifdef Q_OS_WIN
+    const QString bundled = appDir.filePath(QStringLiteral("ffmpeg.exe"));
+    if (QFileInfo::exists(bundled))
+        return QDir::cleanPath(bundled);
+#if !defined(DUSTAN_PACKAGED_BUILD)
+    const QString parentBundled = appDir.filePath(QStringLiteral("../ffmpeg.exe"));
+    if (QFileInfo::exists(parentBundled))
+        return QDir::cleanPath(parentBundled);
+#endif
+    return {};
+#else
+    const QString bundled = appDir.filePath(QStringLiteral("ffmpeg"));
+    if (QFileInfo(bundled).isExecutable())
+        return QDir::cleanPath(bundled);
+    return QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+#endif
 }
 
 QImage extractFrame(const QString &path, double duration, const std::atomic_bool &cancelled)
@@ -59,7 +75,8 @@ QImage extractFrame(const QString &path, double duration, const std::atomic_bool
     // Remember failures for a day so unreadable files are not re-probed on every scroll.
     if (QFileInfo::exists(failed) && QFileInfo(failed).lastModified().secsTo(QDateTime::currentDateTime()) < 24 * 3600)
         return {};
-    if (cancelled || ffmpegExecutable().isEmpty())
+    const QString executable = ffmpegExecutable();
+    if (cancelled || executable.isEmpty())
         return {};
 
     dir.mkpath(QStringLiteral("."));
@@ -68,8 +85,14 @@ QImage extractFrame(const QString &path, double duration, const std::atomic_bool
     // Unique per job: the same video can be requested by two cards at once (e.g. the TV guide).
     const QString temp = target + QLatin1Char('.') + QString::number(QRandomGenerator::global()->generate(), 16) + QStringLiteral(".part.jpg");
     QProcess ffmpeg;
+    ffmpeg.setWorkingDirectory(QCoreApplication::applicationDirPath());
+#ifdef Q_OS_WIN
+    ffmpeg.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
+        args->flags |= CREATE_NO_WINDOW;
+    });
+#endif
     ffmpeg.setProcessChannelMode(QProcess::MergedChannels);
-    ffmpeg.start(ffmpegExecutable(), {
+    ffmpeg.start(executable, {
         QStringLiteral("-hide_banner"), QStringLiteral("-loglevel"), QStringLiteral("error"), QStringLiteral("-nostdin"),
         QStringLiteral("-ss"), QString::number(at, 'f', 2), QStringLiteral("-i"), path,
         QStringLiteral("-map"), QStringLiteral("0:v:0"), QStringLiteral("-frames:v"), QStringLiteral("1"),

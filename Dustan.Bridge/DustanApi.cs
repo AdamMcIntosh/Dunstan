@@ -215,6 +215,7 @@ public sealed class DustanApi : IDisposable
     {
         var videos = _app.Videos.Videos;
         var counts = Read(db => new { tracks = db.GetTrackCount(), albums = db.GetAlbums().Count, artists = db.GetArtists().Count });
+        var ffprobe = BundledTools.Find("ffprobe");
         return new
         {
             version = typeof(DustanApi).Assembly.GetName().Version?.ToString(3),
@@ -227,7 +228,8 @@ public sealed class DustanApi : IDisposable
                 unknownDurations = videos.Count(v => v.DurationSeconds < 1), channels = _app.Videos.Channels.Count },
             videoLoadError = _app.Videos.LoadError,
             musicEngineError = _engineError,
-            ffprobe = Tools.Find("ffprobe"),
+            ffprobe,
+            ffprobeError = ffprobe is null ? BundledTools.MissingToolMessage("ffprobe") : null,
             musicScanning = _app.Scanner.IsScanning,
             videoScanning = _videoScan is not null,
             lastMusicScan = _lastMusicScan,
@@ -447,8 +449,8 @@ public sealed class DustanApi : IDisposable
     private object StartVideoScan(string root)
     {
         if (string.IsNullOrWhiteSpace(root)) throw new BridgeException("Choose your video folder first.");
-        if (Tools.Find("ffprobe") is null)
-            throw new BridgeException("Video scanning needs FFmpeg's ffprobe. Install FFmpeg (including ffprobe), then scan again.");
+        var ffprobePath = BundledTools.Find("ffprobe")
+            ?? throw new BridgeException(BundledTools.MissingToolMessage("ffprobe"));
         CancellationTokenSource cancellation;
         lock (_videoScanGate)
         {
@@ -467,7 +469,7 @@ public sealed class DustanApi : IDisposable
             object result;
             try
             {
-                using var probe = new VideoProbe(Tools.Find("ffprobe"));
+                using var probe = new VideoProbe(ffprobePath);
                 var count = await _app.Videos.ScanAsync(root, probe.GetDurationAsync, progress, cancellation.Token);
                 var unknown = _app.Videos.Videos.Count(v => v.DurationSeconds < 1);
                 result = new { state = "done", count, unknown,
@@ -596,25 +598,5 @@ public sealed class DustanApi : IDisposable
             _app.Playback.Dispose();
         }
         _reader.Dispose();
-    }
-}
-
-internal static class Tools
-{
-    /// <summary>Finds a helper executable beside the bridge, beside the app (one folder up) or on PATH.</summary>
-    public static string? Find(string name)
-    {
-        var file = OperatingSystem.IsWindows() ? name + ".exe" : name;
-        foreach (var dir in new[] { AppContext.BaseDirectory, Path.Combine(AppContext.BaseDirectory, "..") })
-        {
-            var bundled = Path.GetFullPath(Path.Combine(dir, file));
-            if (File.Exists(bundled)) return bundled;
-        }
-        foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
-        {
-            var candidate = Path.Combine(dir, file);
-            if (File.Exists(candidate)) return candidate;
-        }
-        return null;
     }
 }

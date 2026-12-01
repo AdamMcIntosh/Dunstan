@@ -1,38 +1,105 @@
 <#
 .SYNOPSIS
-  Downloads the latest libmpv development build for Windows x64 (shinchiro/mpv-winbuild-cmake)
-  and creates the MSVC import library mpv.lib next to libmpv-2.dll.
+  Downloads the pinned Windows x64 libmpv build and Khronos Vulkan Loader runtime
+  defined in scripts/dependencies-windows.json, verifies their SHA-256 digests,
+  and generates the MSVC import library mpv.lib next to libmpv-2.dll.
 
 .EXAMPLE
   ./scripts/fetch-libmpv-windows.ps1 -Destination deps/mpv
-  cmake ... -DMPV_DIR=deps/mpv -DMPV_RUNTIME=deps/mpv/libmpv-2.dll
-
-  Run from an MSVC developer prompt (needs lib.exe and dumpbin.exe), with the GitHub CLI signed in
-  or GH_TOKEN set.
 #>
-param([string]$Destination = "deps/mpv")
+param(
+    [string]$Destination = "deps/mpv",
+    [string]$CacheDir = "",
+    [string]$ManifestPath = (Join-Path $PSScriptRoot "dependencies-windows.json")
+)
 $ErrorActionPreference = "Stop"
 
-$release = gh api repos/shinchiro/mpv-winbuild-cmake/releases/latest | ConvertFrom-Json
-# The plain x86_64 build runs on any x64 CPU; the "-v3" variant needs AVX2.
-$asset = $release.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-\d+-git-[0-9a-f]+\.7z$' } | Select-Object -First 1
-if (-not $asset) { throw "No mpv-dev-x86_64 archive in the latest shinchiro release." }
-
-New-Item -ItemType Directory -Force $Destination | Out-Null
-$archive = Join-Path $Destination $asset.name
-Write-Host "Downloading $($asset.name)"
-Invoke-WebRequest $asset.browser_download_url -OutFile $archive
-7z x $archive "-o$Destination" -y | Out-Null
-
-$dll = Join-Path $Destination "libmpv-2.dll"
-if (-not (Test-Path $dll)) { throw "libmpv-2.dll not found in $($asset.name)" }
-$def = Join-Path $Destination "mpv.def"
-if (-not (Test-Path $def)) {
-    $exports = dumpbin /nologo /exports $dll |
-        Select-String '^\s+\d+\s+[0-9A-F]+\s+[0-9A-F]{8}\s+(mpv_\S+)' |
-        ForEach-Object { $_.Matches[0].Groups[1].Value }
-    if (-not $exports) { throw "Could not read exports from libmpv-2.dll" }
-    @("LIBRARY libmpv-2", "EXPORTS") + $exports | Set-Content $def
+function Resolve-CMake {
+    $cmd = Get-Command cmake -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    $vsCmake = Get-ChildItem "C:\Program Files\Microsoft Visual Studio" -Recurse -Filter "cmake.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($vsCmake) { return $vsCmake.FullName }
+    throw "cmake.exe not found. Install CMake or Visual Studio CMake tools."
 }
-lib /nologo "/def:$def" /machine:x64 "/out:$(Join-Path $Destination 'mpv.lib')"
-Write-Host "libmpv ready in $Destination"
+
+function Fetch-VerifiedArchive([psobject]$Spec, [string]$DownloadDir) {
+    New-Item -ItemType Directory -Force $DownloadDir | Out-Null
+    $archive = Join-Path $DownloadDir $Spec.fileName
+    $expected = $Spec.sha256.ToLowerInvariant()
+    if (Test-Path $archive) {
+        $existing = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($existing -eq $expected) {
+            Write-Host "Using cached $($Spec.fileName) (SHA-256 verified)"
+            return $archive
+        }
+        Write-Warning "Cached $($Spec.fileName) hash mismatch ($existing != $expected); re-downloading."
+        Remove-Item -Force $archive
+    }
+    Write-Host "Downloading $($Spec.fileName) from $($Spec.url)"
+    Invoke-WebRequest -Uri $Spec.url -OutFile $archive
+    $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -ne $expected) {
+        Remove-Item -Force $archive -ErrorAction SilentlyContinue
+        throw "SHA-256 verification failed for $($Spec.fileName): expected $expected, got $actual"
+    }
+    return $archive
+}
+
+function Extract-Archive([string]$ArchivePath, [string]$OutDir, [string]$CMakeExe) {
+    New-Item -ItemType Directory -Force $OutDir | Out-Null
+    $sevenZip = Get-Command 7z -ErrorAction SilentlyContinue
+    if ($sevenZip) {
+        & $sevenZip.Source x $ArchivePath "-o$OutDir" -y | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "7z failed extracting $ArchivePath" }
+    } else {
+        & $CMakeExe -E chdir $OutDir $CMakeExe -E tar xf $ArchivePath
+        if ($LASTEXITCODE -ne 0) { throw "cmake -E tar failed extracting $ArchivePath" }
+    }
+}
+
+$manifest = Get-Content -Raw $ManifestPath | ConvertFrom-Json
+$cmakeExe = Resolve-CMake
+$destFull = [System.IO.Path]::GetFullPath($Destination)
+$dlDir = if ($CacheDir) { [System.IO.Path]::GetFullPath($CacheDir) } else { $destFull }
+
+$mpvArchive = Fetch-VerifiedArchive -Spec $manifest.libmpv -DownloadDir $dlDir
+Extract-Archive -ArchivePath $mpvArchive -OutDir $destFull -CMakeExe $cmakeExe
+
+$dll = Join-Path $destFull "libmpv-2.dll"
+if (-not (Test-Path $dll)) { throw "libmpv-2.dll not found after extracting $($manifest.libmpv.fileName)" }
+
+# libmpv-2.dll hard-imports vulkan-1.dll; stage the official Khronos/LunarG loader alongside it
+# so Dustan starts cleanly on Windows installations without third-party GPU drivers.
+$vkArchive = Fetch-VerifiedArchive -Spec $manifest.vulkanLoader -DownloadDir $dlDir
+$vkTemp = Join-Path $destFull "_vulkan_extract"
+if (Test-Path $vkTemp) { Remove-Item -Recurse -Force $vkTemp }
+Extract-Archive -ArchivePath $vkArchive -OutDir $vkTemp -CMakeExe $cmakeExe
+$vkDll = Join-Path $vkTemp "$($manifest.vulkanLoader.extractedSubdir)\x64\vulkan-1.dll"
+if (-not (Test-Path $vkDll)) { throw "vulkan-1.dll not found in $($manifest.vulkanLoader.fileName)" }
+Copy-Item -Force $vkDll (Join-Path $destFull "vulkan-1.dll")
+Remove-Item -Recurse -Force $vkTemp
+
+$dumpbinCmd = Get-Command dumpbin -ErrorAction SilentlyContinue
+$libCmd = Get-Command lib -ErrorAction SilentlyContinue
+if (-not $dumpbinCmd -or -not $libCmd) {
+    $msvcBin = Get-ChildItem "C:\Program Files\Microsoft Visual Studio" -Recurse -Filter "dumpbin.exe" -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -match 'Host[xX]64\\x64\\dumpbin\.exe$' } |
+        Sort-Object FullName -Descending | Select-Object -First 1
+    if (-not $msvcBin) { throw "MSVC dumpbin.exe / lib.exe not found. Run from an x64 Native Tools prompt or install Visual Studio C++ tools." }
+    $dumpbinExe = $msvcBin.FullName
+    $libExe = Join-Path $msvcBin.DirectoryName "lib.exe"
+} else {
+    $dumpbinExe = $dumpbinCmd.Source
+    $libExe = $libCmd.Source
+}
+
+$def = Join-Path $destFull "mpv.def"
+$exports = & $dumpbinExe /nologo /exports $dll |
+    Select-String '^\s+\d+\s+[0-9A-F]+\s+[0-9A-F]{8}\s+(mpv_\S+)' |
+    ForEach-Object { $_.Matches[0].Groups[1].Value }
+if (-not $exports) { throw "Could not read mpv_* exports from $dll" }
+@("LIBRARY libmpv-2", "EXPORTS") + $exports | Set-Content -Encoding ASCII $def
+
+& $libExe /nologo "/def:$def" /machine:x64 "/out:$(Join-Path $destFull 'mpv.lib')"
+if ($LASTEXITCODE -ne 0) { throw "lib.exe failed generating mpv.lib" }
+Write-Host "libmpv ($($manifest.libmpv.version)) and vulkan-1.dll ($($manifest.vulkanLoader.version)) ready in $destFull"

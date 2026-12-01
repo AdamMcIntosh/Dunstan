@@ -201,7 +201,9 @@ FocusScope {
                     icon: !page.info.ffprobe || page.info.videoLoadError ? "warning" : "check"
                     tone: !page.info.ffprobe || page.info.videoLoadError ? Theme.live : Theme.positive
                     text: page.info.videoLoadError ? page.info.videoLoadError
-                        : !page.info.ffprobe ? qsTr("ffprobe was not found. Install FFmpeg (with ffprobe) and make it available on PATH to scan videos.")
+                        : !page.info.ffprobe ? (page.info.ffprobeError || (Platform.os.toLowerCase().indexOf("windows") >= 0
+                            ? qsTr("Dustan's bundled ffprobe.exe is missing. Check whether security software quarantined it, or reinstall Dustan to repair the installation.")
+                            : qsTr("ffprobe was not found. Install FFmpeg (with ffprobe) and make it available on PATH to scan videos.")))
                         : page.videoMessage.length ? (page.videoScanning ? qsTr("Scanning  ·  %1").arg(page.videoMessage) : page.videoMessage)
                         : page.info.videoRoot ? qsTr("%1 videos from %2").arg(Number(page.counts.videos || 0).toLocaleString(Qt.locale(), "f", 0)).arg(page.info.videoRoot)
                             + (page.counts.unknownDurations > 0 ? qsTr("  ·  %1 with unknown runtime (not schedulable on TV)").arg(page.counts.unknownDurations) : "")
@@ -273,7 +275,7 @@ FocusScope {
                 KeyValue { key: qsTr("Data folder"); value: page.info.dataDirectory || "" }
                 KeyValue { key: qsTr("Music playback"); value: page.info.musicEngineError ? page.info.musicEngineError : qsTr("LibVLC (in the library service)") }
                 KeyValue { key: qsTr("Video playback"); value: Platform.mpvVersion }
-                KeyValue { key: qsTr("ffprobe"); value: page.info.ffprobe || qsTr("Not found") }
+                KeyValue { key: qsTr("ffprobe"); value: page.info.ffprobe || (Platform.os.toLowerCase().indexOf("windows") >= 0 ? qsTr("Missing (reinstall Dustan to repair)") : qsTr("Not found")) }
                 KeyValue { key: qsTr("Qt"); value: Platform.qtVersion + "  ·  " + Platform.os }
                 PillButton {
                     Layout.topMargin: Theme.s(4)

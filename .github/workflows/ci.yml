@@ -52,7 +52,7 @@ jobs:
           test -x build/Dustan && test -x build/bridge/Dustan.Bridge
 
   qt-windows:
-    name: Qt app (Windows)
+    name: Qt app & installer (Windows)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -65,20 +65,28 @@ jobs:
         with:
           version: ${{ env.QT_VERSION }}
           arch: win64_msvc2022_64
+          modules: qtimageformats
           cache: true
 
       - uses: ilammy/msvc-dev-cmd@v1
 
-      - name: Fetch libmpv
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: ./scripts/fetch-libmpv-windows.ps1 -Destination deps/mpv
+      - name: Cache pinned Windows media dependencies
+        uses: actions/cache@v4
+        with:
+          path: deps/cache
+          key: win-deps-${{ hashFiles('scripts/dependencies-windows.json') }}
 
-      - name: Build Release (UI and bridge)
+      - name: Fetch pinned libmpv, Vulkan loader, and FFmpeg
+        shell: pwsh
         run: |
-          cmake -S Dustan.Qt -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMPV_DIR="${{ github.workspace }}/deps/mpv"
-          cmake --build build
+          ./scripts/fetch-libmpv-windows.ps1 -Destination deps/mpv -CacheDir deps/cache
+          ./scripts/fetch-ffmpeg-windows.ps1 -Destination deps/ffmpeg -CacheDir deps/cache
+
+      - name: Build, package installer, and run isolated verification
+        shell: pwsh
+        run: |
+          ./scripts/package-windows.ps1 -Version "0.0.0-ci" -MpvDir deps/mpv -FfmpegDir deps/ffmpeg -SkipPortableZip
+          ./scripts/verify-windows-package.ps1 -StageDir artifacts/stage-win-x64/Dustan -SetupExe artifacts/Dustan-0.0.0-ci-Setup.exe
 
   qt-macos:
     name: Qt app (macOS)

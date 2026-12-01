@@ -79,7 +79,12 @@ try
     {
         var explained = false;
         try { await missing.GetDurationAsync("video.mp4", CancellationToken.None); }
-        catch (InvalidOperationException ex) { explained = ex.Message.Contains("Install FFmpeg"); }
+        catch (InvalidOperationException ex)
+        {
+            explained = OperatingSystem.IsWindows()
+                ? (ex.Message.Contains("reinstall Dustan") && !ex.Message.Contains("Install FFmpeg"))
+                : ex.Message.Contains("Install FFmpeg");
+        }
         Check(explained, "Missing ffprobe reports actionable installation error");
     }
     using (var instance = new SingleInstance(temp))
@@ -183,7 +188,7 @@ finally { Directory.Delete(temp, recursive: true); }
 if (args.Length == 2 && args[0] == "--media")
 {
     LibVLCSharp.Shared.Core.Initialize();
-    using var probe = new VideoProbe();
+    using var probe = new VideoProbe(BundledTools.Find("ffprobe", allowPathFallback: true));
     var duration = await probe.GetDurationAsync(Path.GetFullPath(args[1]), CancellationToken.None);
     Check(duration > 0, $"Isolated ffprobe reads video duration ({duration:F2}s)");
     using var vlc = new LibVLCSharp.Shared.LibVLC("--quiet", "--vout=dummy", "--aout=dummy");

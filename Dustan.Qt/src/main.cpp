@@ -14,6 +14,10 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
+
 #include <clocale>
 
 namespace {
@@ -33,19 +37,25 @@ QString findBridge(const QString &explicitPath)
     const QStringList candidates{
         appDir.filePath(QStringLiteral("bridge/") + name),                     // Linux/Windows layout
         appDir.filePath(QStringLiteral("../Resources/bridge/") + name),        // macOS bundle
+#if !defined(DUSTAN_PACKAGED_BUILD)
         QStringLiteral(DUSTAN_SOURCE_DIR "/../Dustan.Bridge/bin/Release/net8.0/") + name, // development tree
         QStringLiteral(DUSTAN_SOURCE_DIR "/../Dustan.Bridge/bin/Debug/net8.0/") + name,
+#endif
     };
     for (const auto &candidate : candidates)
         if (QFileInfo::exists(candidate))
             return QDir::cleanPath(candidate);
-    return candidates.first();
+    return QDir::cleanPath(candidates.first());
 }
 
 } // namespace
 
 int main(int argc, char *argv[])
 {
+#ifdef Q_OS_WIN
+    // Named mutex checked by the Windows installer/uninstaller (AppMutex) before updating files.
+    HANDLE appMutex = CreateMutexW(nullptr, FALSE, L"DustanAppInstanceMutex");
+#endif
     // libmpv renders through OpenGL; Qt Quick must use the same API on every platform.
     QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
     QGuiApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
@@ -99,5 +109,10 @@ int main(int argc, char *argv[])
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app, [] { QCoreApplication::exit(1); }, Qt::QueuedConnection);
     bridge.start();
     engine.loadFromModule("Dustan", "Main");
-    return QGuiApplication::exec();
+    const int exitCode = QGuiApplication::exec();
+#ifdef Q_OS_WIN
+    if (appMutex)
+        CloseHandle(appMutex);
+#endif
+    return exitCode;
 }

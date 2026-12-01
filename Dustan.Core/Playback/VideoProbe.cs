@@ -1,7 +1,9 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
+using Dustan.Services;
 
 namespace Dustan.Playback;
 
@@ -11,10 +13,13 @@ public sealed class VideoProbe : IDisposable
     private readonly TimeSpan _timeout;
     private readonly string[] _prefixArguments;
 
+    public string ExecutablePath => _executable;
+
     public VideoProbe(string? executable = null, TimeSpan? timeout = null, IEnumerable<string>? prefixArguments = null)
     {
-        var bundled = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "ffprobe.exe" : "ffprobe");
-        _executable = executable ?? (File.Exists(bundled) ? bundled : "ffprobe");
+        _executable = !string.IsNullOrWhiteSpace(executable)
+            ? executable
+            : (BundledTools.Find("ffprobe") ?? BundledTools.ExpectedPath("ffprobe"));
         _timeout = timeout ?? TimeSpan.FromSeconds(20);
         _prefixArguments = prefixArguments?.ToArray() ?? [];
     }
@@ -22,10 +27,15 @@ public sealed class VideoProbe : IDisposable
     public async Task<double> GetDurationAsync(string path, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        var executableDir = Path.IsPathFullyQualified(_executable) ? Path.GetDirectoryName(_executable) : null;
         var start = new ProcessStartInfo(_executable)
         {
             UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true
+            RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            WorkingDirectory = !string.IsNullOrEmpty(executableDir) && Directory.Exists(executableDir)
+                ? executableDir
+                : AppContext.BaseDirectory
         };
         foreach (var argument in _prefixArguments) start.ArgumentList.Add(argument);
         // ArgumentList preserves spaces and special characters in NAS filenames.
@@ -35,7 +45,7 @@ public sealed class VideoProbe : IDisposable
         try { process.Start(); }
         catch (Win32Exception ex)
         {
-            throw new InvalidOperationException("Cannot start ffprobe. Install FFmpeg (including ffprobe), then scan again. " + ex.Message, ex);
+            throw new InvalidOperationException(BundledTools.StartupFailureMessage("ffprobe", _executable, ex), ex);
         }
 
         var output = process.StandardOutput.ReadToEndAsync();

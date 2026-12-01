@@ -3,6 +3,13 @@ using Dustan.Bridge;
 using Dustan.Playback;
 using Dustan.Services;
 
+if (args.Contains("--generate-vlc-cache", StringComparer.Ordinal))
+{
+    LibVLCSharp.Shared.Core.Initialize();
+    using var vlc = new LibVLCSharp.Shared.LibVLC("--no-video", "--quiet", "--reset-plugins-cache");
+    return 0;
+}
+
 // stdout carries the protocol; keep stray library logging on stderr.
 var protocolOut = Console.OpenStandardOutput();
 Console.SetOut(Console.Error);

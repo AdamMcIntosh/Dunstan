@@ -1,11 +1,17 @@
 #include "BridgeClient.h"
 #include "JsonListModel.h"
 
+#include <QCoreApplication>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QProcessEnvironment>
 #include <QQmlEngine>
+
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 namespace {
 BridgeClient *s_instance = nullptr;
@@ -49,6 +55,15 @@ void BridgeClient::start()
     m_ready = false;
     m_buffer.clear();
     m_process = new QProcess(this);
+    m_process->setWorkingDirectory(QCoreApplication::applicationDirPath());
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("DUSTAN_APP_DIR"), QCoreApplication::applicationDirPath());
+    m_process->setProcessEnvironment(env);
+#ifdef Q_OS_WIN
+    m_process->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
+        args->flags |= CREATE_NO_WINDOW;
+    });
+#endif
     // stdout carries the protocol; bridge diagnostics (LibVLC, ffprobe) go straight to our stderr.
     m_process->setProcessChannelMode(QProcess::ForwardedErrorChannel);
     m_process->setReadChannel(QProcess::StandardOutput);
@@ -61,7 +76,7 @@ void BridgeClient::start()
     });
     connect(m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart)
-            setFatal(tr("Dustan could not start its library service (%1). Reinstall Dustan or set DUSTAN_BRIDGE to Dustan.Bridge.")
+            setFatal(tr("Dustan could not start its library service (%1). Check whether security software blocked it, or reinstall Dustan to repair the installation.")
                          .arg(m_executable));
     });
     connect(m_process, &QProcess::finished, this, [this](int exitCode, QProcess::ExitStatus status) {
@@ -79,7 +94,7 @@ void BridgeClient::start()
     });
 
     if (!QFileInfo::exists(m_executable)) {
-        setFatal(tr("The library service is missing: %1").arg(m_executable));
+        setFatal(tr("Dustan's library service is missing (%1). Reinstall Dustan to repair the installation.").arg(m_executable));
         return;
     }
     m_process->start(m_executable, {});

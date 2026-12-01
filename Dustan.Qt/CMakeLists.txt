@@ -9,16 +9,27 @@ set(DUSTAN_VERSION "${PROJECT_VERSION}" CACHE STRING "Version stamped into the a
 option(DUSTAN_BUILD_BRIDGE "Publish the .NET bridge (Dustan.Bridge) next to the executable" ON)
 option(DUSTAN_BRIDGE_SELF_CONTAINED "Publish the bridge with its own .NET runtime" ON)
 
+if(WIN32)
+    # Place Dustan.exe at the root of the install prefix (<prefix>/Dustan.exe, <prefix>/plugins, <prefix>/qml).
+    set(CMAKE_INSTALL_BINDIR "." CACHE PATH "" FORCE)
+endif()
+
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 OpenGL Concurrent)
 qt_standard_project_setup(REQUIRES 6.5)
 if(QT_KNOWN_POLICY_QTP0004)
     qt_policy(SET QTP0004 NEW)
 endif()
+if(POLICY CMP0177)
+    cmake_policy(SET CMP0177 NEW)
+endif()
 
-# ---- libmpv (video playback) ------------------------------------------------
+# ---- libmpv & Windows media helpers -----------------------------------------
 # Linux/macOS: found through pkg-config. Windows: pass -DMPV_DIR=<folder with include/ and libmpv.dll.a or mpv.lib>.
 set(MPV_DIR "" CACHE PATH "Folder containing libmpv headers (include/mpv) and import library")
 set(MPV_RUNTIME "" CACHE FILEPATH "Windows: libmpv-2.dll to install next to Dustan.exe")
+set(VULKAN_RUNTIME "" CACHE FILEPATH "Windows: vulkan-1.dll loader to install next to Dustan.exe")
+set(FFMPEG_RUNTIME "" CACHE FILEPATH "Windows: ffmpeg.exe to install next to Dustan.exe")
+set(FFPROBE_RUNTIME "" CACHE FILEPATH "Windows: ffprobe.exe to install next to Dustan.exe")
 if(MPV_DIR)
     find_path(MPV_INCLUDE_DIR mpv/client.h PATHS "${MPV_DIR}" "${MPV_DIR}/include" NO_DEFAULT_PATH REQUIRED)
     find_library(MPV_LIBRARY NAMES mpv libmpv libmpv.dll.a PATHS "${MPV_DIR}" "${MPV_DIR}/lib" NO_DEFAULT_PATH REQUIRED)
@@ -98,11 +109,17 @@ qt_add_qml_module(dustan
         packaging/dustan.svg
 )
 
+option(DUSTAN_DEPLOY_QT "Bundle the Qt runtime into the install tree" OFF)
+if(WIN32 OR APPLE)
+    set(DUSTAN_DEPLOY_QT ON CACHE BOOL "" FORCE)
+endif()
+
 target_include_directories(dustan PRIVATE src)
 
 target_compile_definitions(dustan PRIVATE
     DUSTAN_VERSION="${DUSTAN_VERSION}"
     DUSTAN_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    $<$<BOOL:${DUSTAN_DEPLOY_QT}>:DUSTAN_PACKAGED_BUILD>
     $<$<CONFIG:Release>:QT_NO_DEBUG_OUTPUT>)
 
 target_link_libraries(dustan PRIVATE
@@ -119,7 +136,18 @@ set_target_properties(dustan PROPERTIES
     MACOSX_BUNDLE_SHORT_VERSION_STRING ${DUSTAN_VERSION})
 
 if(WIN32)
-    target_sources(dustan PRIVATE packaging/dustan.rc)
+    string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)" _ver_match "${DUSTAN_VERSION}")
+    if(_ver_match)
+        set(DUSTAN_VER_MAJOR "${CMAKE_MATCH_1}")
+        set(DUSTAN_VER_MINOR "${CMAKE_MATCH_2}")
+        set(DUSTAN_VER_PATCH "${CMAKE_MATCH_3}")
+    else()
+        set(DUSTAN_VER_MAJOR 2)
+        set(DUSTAN_VER_MINOR 0)
+        set(DUSTAN_VER_PATCH 0)
+    endif()
+    configure_file(packaging/dustan.rc.in "${CMAKE_CURRENT_BINARY_DIR}/dustan.rc" @ONLY)
+    target_sources(dustan PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/dustan.rc")
 endif()
 
 # ---- .NET bridge -------------------------------------------------------------
@@ -178,11 +206,6 @@ endif()
 # for self-contained release archives. Local Linux installs use the system Qt instead.
 #   Bundled:     <prefix>/bin/{Dustan[.exe],bridge/} + Qt libraries, plugins and QML (macOS: Dustan.app)
 #   Linux local: <prefix>/lib/dustan/{Dustan,bridge/} + <prefix>/bin/dustan launcher + desktop entry
-option(DUSTAN_DEPLOY_QT "Bundle the Qt runtime into the install tree" OFF)
-if(WIN32 OR APPLE)
-    set(DUSTAN_DEPLOY_QT ON CACHE BOOL "" FORCE)
-endif()
-
 include(GNUInstallDirs)
 if(UNIX AND NOT APPLE AND NOT DUSTAN_DEPLOY_QT)
     set(DUSTAN_APP_DIR "lib/dustan")   # fixed path: the bin/dustan launcher refers to it
@@ -207,8 +230,27 @@ if(UNIX AND NOT APPLE AND NOT DUSTAN_DEPLOY_QT)
     install(FILES packaging/dustan.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 endif()
 
-if(WIN32 AND MPV_RUNTIME)
-    install(FILES "${MPV_RUNTIME}" DESTINATION ${DUSTAN_APP_DIR})
+if(WIN32)
+    foreach(_runtime_var MPV_RUNTIME VULKAN_RUNTIME FFMPEG_RUNTIME FFPROBE_RUNTIME)
+        if(${_runtime_var})
+            install(FILES "${${_runtime_var}}" DESTINATION ${DUSTAN_APP_DIR})
+        endif()
+    endforeach()
+
+    if(DUSTAN_DEPLOY_QT)
+        # Bundle MSVC C/C++ runtime DLLs app-locally next to Dustan.exe and Dustan.Bridge.exe
+        # so installation succeeds offline without administrator elevation or vc_redist.x64.exe.
+        set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
+        include(InstallRequiredSystemLibraries)
+        if(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS)
+            install(PROGRAMS ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS} DESTINATION ${DUSTAN_APP_DIR})
+            if(DUSTAN_BUILD_BRIDGE)
+                install(PROGRAMS ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS} DESTINATION "${DUSTAN_APP_DIR}/bridge")
+            endif()
+        endif()
+        install(DIRECTORY packaging/licenses/ DESTINATION "${DUSTAN_APP_DIR}/LICENSES")
+        install(FILES fonts/Inter-LICENSE.txt DESTINATION "${DUSTAN_APP_DIR}/LICENSES")
+    endif()
 endif()
 
 if(DUSTAN_DEPLOY_QT AND UNIX AND NOT APPLE)
@@ -226,6 +268,14 @@ qt_deploy_runtime_dependencies(
 ]=])
     qt_generate_deploy_script(TARGET dustan OUTPUT_SCRIPT _deploy_script
         CONTENT "include(\"${CMAKE_CURRENT_BINARY_DIR}/dustan-linux-deploy.cmake\")")
+    install(SCRIPT ${_deploy_script})
+elseif(DUSTAN_DEPLOY_QT AND WIN32)
+    qt_generate_deploy_qml_app_script(
+        TARGET dustan
+        OUTPUT_SCRIPT _deploy_script
+        NO_COMPILER_RUNTIME
+        DEPLOY_TOOL_OPTIONS --svg
+    )
     install(SCRIPT ${_deploy_script})
 elseif(DUSTAN_DEPLOY_QT)
     qt_generate_deploy_qml_app_script(TARGET dustan OUTPUT_SCRIPT _deploy_script)

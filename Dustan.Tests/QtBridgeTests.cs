@@ -13,6 +13,7 @@ static class QtBridgeTests
         LibraryAdditions(check, temp);
         PlaybackOrder(check, temp);
         ArtistCredits(check, temp);
+        BundledToolResolution(check, temp);
         await ProtocolAsync(check);
         await BridgeProcessAsync(check, temp);
     }
@@ -123,6 +124,65 @@ static class QtBridgeTests
         var prolificAlbums = db.GetAlbumsForArtist(prolific);
         check(prolificAlbums.Count == 24 && prolificAlbums.Any(a => a.Year == 0) && prolificAlbums.Any(a => a.Name.Length > 70),
             "Artist with many albums returns full discography without truncation");
+    }
+
+    static void BundledToolResolution(Action<bool, string> check, string temp)
+    {
+        var installRoot = Path.Combine(temp, "Program Files Space François Тест");
+        var bridgeDir = Path.Combine(installRoot, "bridge");
+        var decoyCwd = Path.Combine(temp, "Decoy Working Dir Юникод");
+        var decoyPathDir = Path.Combine(temp, "Decoy Path Dir");
+        Directory.CreateDirectory(bridgeDir);
+        Directory.CreateDirectory(decoyCwd);
+        Directory.CreateDirectory(decoyPathDir);
+
+        var bundledProbe = Path.Combine(installRoot, "ffprobe.exe");
+        var decoyCwdProbe = Path.Combine(decoyCwd, "ffprobe.exe");
+        var decoyPathProbe = Path.Combine(decoyPathDir, "ffprobe.exe");
+        File.WriteAllText(bundledProbe, "bundled");
+        File.WriteAllText(decoyCwdProbe, "cwd-decoy");
+        File.WriteAllText(decoyPathProbe, "path-decoy");
+
+        var originalCwd = Environment.CurrentDirectory;
+        try
+        {
+            Environment.CurrentDirectory = decoyCwd;
+            // Resolves <install>/ffprobe.exe from <install>/bridge parent, ignoring CWD and PATH decoys.
+            var resolved = BundledTools.Find("ffprobe", appDirectory: null, baseDirectory: bridgeDir, pathEnvironment: $".;{decoyPathDir}", isWindows: true);
+            check(PathSafety.Comparer.Equals(resolved, bundledProbe),
+                "Bundled tool resolves from parent of bridge directory across spaces and Unicode");
+
+            var viaAppDir = BundledTools.Find("ffprobe", appDirectory: installRoot, baseDirectory: decoyCwd, pathEnvironment: "", isWindows: true);
+            check(PathSafety.Comparer.Equals(viaAppDir, bundledProbe),
+                "DUSTAN_APP_DIR resolves bundled tool with empty PATH and unrelated working directory");
+
+            // When bundled binary is absent on Windows, neither CWD nor arbitrary PATH is used by default.
+            var emptyAppDir = Path.Combine(temp, "Missing App Dir", "bridge");
+            Directory.CreateDirectory(emptyAppDir);
+            var missingWin = BundledTools.Find("ffprobe", appDirectory: null, baseDirectory: emptyAppDir, pathEnvironment: $".;{decoyPathDir}", isWindows: true);
+            check(missingWin is null, "Windows bundled tool lookup rejects CWD and unbundled PATH decoys");
+
+            var winMsg = BundledTools.MissingToolMessage("ffprobe", Path.Combine(temp, "Missing App Dir", "ffprobe.exe"), isWindows: true);
+            check(winMsg.Contains("reinstall Dustan") && !winMsg.Contains("PATH") && !winMsg.Contains("Install FFmpeg"),
+                "Windows missing-tool message directs users to repair installation rather than edit PATH");
+
+            // Linux behavior preserved: falls back to absolute PATH entries while still rejecting relative "." CWD.
+            var linuxPathDir = Path.Combine(temp, "linux-bin");
+            Directory.CreateDirectory(linuxPathDir);
+            var linuxProbe = Path.Combine(linuxPathDir, "ffprobe");
+            File.WriteAllText(linuxProbe, "linux-bin");
+            File.WriteAllText(Path.Combine(decoyCwd, "ffprobe"), "cwd-linux-decoy");
+            var resolvedLinux = BundledTools.Find("ffprobe", appDirectory: null, baseDirectory: emptyAppDir,
+                pathEnvironment: "." + Path.PathSeparator + linuxPathDir, isWindows: false);
+            check(resolvedLinux == Path.GetFullPath(linuxProbe),
+                "Linux tool lookup falls back to absolute PATH entries while ignoring relative working directory");
+            check(BundledTools.MissingToolMessage("ffprobe", isWindows: false).Contains("Install FFmpeg"),
+                "Linux missing-tool message preserves package-manager guidance");
+        }
+        finally
+        {
+            Environment.CurrentDirectory = originalCwd;
+        }
     }
 
     static async Task ProtocolAsync(Action<bool, string> check)

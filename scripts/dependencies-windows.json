@@ -1,0 +1,60 @@
+{
+  "libmpv": {
+    "name": "libmpv (shinchiro/mpv-winbuild-cmake)",
+    "version": "20261111-git-bcde6b93cc",
+    "releaseTag": "20261111",
+    "fileName": "mpv-dev-x86_64-20261111-git-bcde6b93cc.7z",
+    "url": "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261111/mpv-dev-x86_64-20261111-git-bcde6b93cc.7z",
+    "sha256": "273c079b11ea5575822f972756f4c9a71149a5c10130353abeb8586738938452",
+    "license": "GPL-3.0-or-later",
+    "sources": [
+      {
+        "name": "mpv-bcde6b93cc.tar.gz",
+        "url": "https://github.com/mpv-player/mpv/archive/bcde6b93cc.tar.gz"
+      },
+      {
+        "name": "ffmpeg-for-mpv-cd4e96eb3.tar.gz",
+        "url": "https://github.com/FFmpeg/FFmpeg/archive/cd4e96eb3.tar.gz"
+      },
+      {
+        "name": "mpv-winbuild-cmake-20261111.tar.gz",
+        "url": "https://github.com/shinchiro/mpv-winbuild-cmake/archive/refs/tags/20261111.tar.gz"
+      }
+    ]
+  },
+  "vulkanLoader": {
+    "name": "Khronos / LunarG Vulkan Loader Runtime",
+    "version": "1.4.363.0",
+    "fileName": "VulkanRT-X64-1.4.363.0-Components.zip",
+    "url": "https://sdk.lunarg.com/sdk/download/1.4.363.0/windows/VulkanRT-X64-1.4.363.0-Components.zip",
+    "sha256": "a25a927aa8b9f0371048f1861cf88ac3b9bc9b1fb332c42d897c8ab32695769a",
+    "extractedSubdir": "VulkanRT-X64-1.4.363.0-Components",
+    "license": "Apache-2.0 AND MIT",
+    "sources": [
+      {
+        "name": "Vulkan-Loader-vulkan-sdk-1.4.363.0.tar.gz",
+        "url": "https://github.com/KhronosGroup/Vulkan-Loader/archive/refs/tags/vulkan-sdk-1.4.363.0.tar.gz"
+      }
+    ]
+  },
+  "ffmpeg": {
+    "name": "FFmpeg & ffprobe (BtbN/FFmpeg-Builds win64-lgpl 9.1)",
+    "version": "n9.1-7-gb19b76de55",
+    "releaseTag": "autobuild-2026-11-30-12-45",
+    "fileName": "ffmpeg-n9.1-7-gb19b76de55-win64-lgpl-9.1.zip",
+    "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-win64-lgpl-9.1.zip",
+    "sha256": "b6542fbb6d391bab3c52f77210e2403b3804b90241c3099f8497d8f4ca772536",
+    "extractedSubdir": "ffmpeg-n9.1-7-gb19b76de55-win64-lgpl-9.1",
+    "license": "LGPL-3.0-or-later",
+    "sources": [
+      {
+        "name": "ffmpeg-b19b76de55.tar.gz",
+        "url": "https://github.com/FFmpeg/FFmpeg/archive/b19b76de55.tar.gz"
+      },
+      {
+        "name": "FFmpeg-Builds-autobuild-2026-11-30-12-45.tar.gz",
+        "url": "https://github.com/BtbN/FFmpeg-Builds/archive/refs/tags/autobuild-2026-11-30-12-45.tar.gz"
+      }
+    ]
+  }
+}

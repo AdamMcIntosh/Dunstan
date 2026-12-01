@@ -9,6 +9,7 @@
 *.userosscache
 *.sln.docstates
 artifacts/
+deps/
 Dustan.Qt/build/
 
 # Build logs

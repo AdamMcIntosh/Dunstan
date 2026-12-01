@@ -1,0 +1,45 @@
+Corresponding Source Code Information for Bundled Copyleft Components
+=====================================================================
+
+In accordance with the GNU General Public License (GPL v2 / v3) and GNU Lesser
+General Public License (LGPL v2.1 / v3), the exact corresponding source code and
+build scripts used to produce the third-party copyleft binaries bundled with
+Dustan on Windows are archived alongside each Dustan release as:
+
+  Dustan-<version>-third-party-sources.zip
+
+and correspond to the following exact upstream revisions and build definitions
+(recorded in scripts/dependencies-windows.json):
+
+1. libmpv (libmpv-2.dll — 20261111-git-bcde6b93cc)
+   - mpv commit bcde6b93cc:
+     https://github.com/mpv-player/mpv/archive/bcde6b93cc.tar.gz
+   - FFmpeg commit cd4e96eb3 (linked into libmpv-2.dll):
+     https://github.com/FFmpeg/FFmpeg/archive/cd4e96eb3.tar.gz
+   - Build scripts (shinchiro/mpv-winbuild-cmake tag 20261111):
+     https://github.com/shinchiro/mpv-winbuild-cmake/archive/refs/tags/20261111.tar.gz
+
+2. FFmpeg & ffprobe CLI executables (ffmpeg.exe, ffprobe.exe — n9.1-7-gb19b76de55)
+   - FFmpeg commit b19b76de55 (release/9.1 branch, win64-lgpl):
+     https://github.com/FFmpeg/FFmpeg/archive/b19b76de55.tar.gz
+   - Build scripts (BtbN/FFmpeg-Builds tag autobuild-2026-11-30-12-45):
+     https://github.com/BtbN/FFmpeg-Builds/archive/refs/tags/autobuild-2026-11-30-12-45.tar.gz
+
+3. Qt 6.8.3 (dynamically linked .dll libraries)
+   - Official Qt 6.8.3 source release:
+     https://download.qt.io/official_releases/qt/6.8/6.8.3/single/qt-everywhere-src-6.8.3.tar.xz
+
+4. LibVLC 3.0.21 & LibVLCSharp 3.9.4
+   - VLC 3.0.21 source archive:
+     https://download.videolan.org/pub/videolan/vlc/3.0.21/vlc-3.0.21.tar.xz
+   - LibVLCSharp 3.9.4 source archive:
+     https://code.videolan.org/videolan/LibVLCSharp/-/archive/3.9.4/LibVLCSharp-3.9.4.tar.gz
+
+5. TagLibSharp 2.3.0
+   - TagLibSharp v2.3.0 source archive:
+     https://github.com/mono/taglib-sharp/archive/refs/tags/v2.3.0.tar.gz
+
+To generate the complete third-party source bundle locally from the Dustan
+repository, run:
+
+  pwsh ./scripts/collect-third-party-sources.ps1 -Version <version> -OutputDir artifacts

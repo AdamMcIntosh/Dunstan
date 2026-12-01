@@ -29,6 +29,11 @@ stage="$root/artifacts/stage-$rid"
 rm -rf "${stage:?}"
 mkdir -p "$root/artifacts"
 
+case "$os" in
+    win)
+        exec pwsh -NoProfile -File "$root/scripts/package-windows.ps1" -Version "$version" "$@" ;;
+esac
+
 cmake -S "$root/Dustan.Qt" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DDUSTAN_DEPLOY_QT=ON -DDUSTAN_VERSION="$version" -DDUSTAN_RID="$rid" "$@"
 cmake --build "$build"
@@ -39,10 +44,6 @@ case "$os" in
         cmake --install "$build" --prefix "$stage/Dustan"
         tar -C "$stage" -czf "$root/artifacts/$name.tar.gz" Dustan
         echo "artifacts/$name.tar.gz" ;;
-    win)
-        cmake --install "$build" --prefix "$stage/Dustan"
-        (cd "$stage" && cmake -E tar cf "$root/artifacts/$name.zip" --format=zip Dustan)
-        echo "artifacts/$name.zip" ;;
     osx)
         cmake --install "$build" --prefix "$stage"
         ditto -c -k --keepParent "$stage/Dustan.app" "$root/artifacts/$name.zip"

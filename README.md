@@ -10,12 +10,13 @@ The desktop app is built with Qt Quick. It has screens for Music, Videos, Now Pl
 
 ## Install
 
-Download the latest archive from [GitHub Releases](https://github.com/AdamMcIntosh/Dunstan/releases). Each archive bundles Qt and Dustan's library service.
+Download the latest release from [GitHub Releases](https://github.com/AdamMcIntosh/Dunstan/releases):
 
 | Platform | Asset | Notes |
 | --- | --- | --- |
-| Windows x64 | `Dustan-<version>-win-x64.zip` | Extract and run `Dustan.exe`. LibVLC is included. |
-| Linux x64 | `Dustan-<version>-linux-x64.zip` | Install system LibVLC, then run `./Dustan`. |
+| Windows x64 (Installer) | `Dustan-<version>-Setup.exe` | **Recommended.** Offline setup (per-user by default, no admin required, optional all-users mode). Bundles Qt, .NET, LibVLC, `libmpv`, `ffmpeg`, `ffprobe`, and MSVC runtimes. |
+| Windows x64 (Portable) | `Dustan-<version>-win-x64.zip` | Secondary portable archive containing the same self-contained payload; extract and run `Dustan.exe`. |
+| Linux x64 | `Dustan-<version>-linux-x64.tar.gz` | Install system `libmpv2`, `vlc`, and `ffmpeg`, then run `./Dustan/bin/Dustan`. |
 
 On Debian/Ubuntu:
 
@@ -110,33 +111,36 @@ dotnet run --project Dustan.Tests/Dustan.Tests.csproj -c Release
 dotnet run --project Dustan.Tests/Dustan.Tests.csproj -c Release -- --media /path/to/sample.mp4
 ```
 
-### Package an archive locally
+### Package an installer or archive locally
 
-```bash
-dotnet publish Dustan.Desktop/Dustan.Desktop.csproj -c Release -r linux-x64 --self-contained true -o artifacts/linux-x64
-./artifacts/linux-x64/Dustan
-```
-
-`Dustan.slnx` contains `Dustan.Core` (library, scanner, tags) and `Dustan.Desktop` (Avalonia UI + LibVLC).
-
-### Publish a zip locally
+Windows (from an x64 MSVC Developer PowerShell, with Qt 6.8+ and Inno Setup 6 installed):
 
 ```powershell
-.\scripts\Publish-Dustan.ps1
-.\scripts\Publish-Dustan.ps1 -Runtime linux-x64
+.\scripts\fetch-libmpv-windows.ps1 -Destination deps\mpv
+.\scripts\fetch-ffmpeg-windows.ps1 -Destination deps\ffmpeg
+.\scripts\package-windows.ps1 -Version 2.0.0 -MpvDir deps\mpv -FfmpegDir deps\ffmpeg
+.\scripts\verify-windows-package.ps1 -StageDir artifacts\stage-win-x64\Dustan -SetupExe artifacts\Dustan-2.0.0-Setup.exe
 ```
 
-Output is `artifacts/Dustan-<version>-<runtime>.zip`. Pass `-Version 1.0.1` to override the `<Version>` property in `Dustan.Desktop/Dustan.Desktop.csproj`.
+Outputs are `artifacts/Dustan-<version>-Setup.exe` (primary offline installer) and `artifacts/Dustan-<version>-win-x64.zip` (portable archive).
+
+Linux:
+
+```bash
+./scripts/package-qt.sh 2.0.0
+```
+
+Output is `artifacts/Dustan-<version>-linux-x64.tar.gz`.
 
 ### GitHub Releases
 
-On every push and pull request, CI runs the checks on Windows, macOS and Linux, and builds the Qt app on all three.
+On every push and pull request, CI runs the C# library/bridge checks across Windows, macOS, and Linux, builds the Qt app on all three, and builds and smoke-tests the Windows installer.
 
-Push a version tag to build the archives and create a GitHub Release:
+Push a version tag to build and publish a GitHub Release:
 
 ```bash
 git tag v2.0.1
 git push origin v2.0.1
 ```
 
-That produces `win-x64` and `linux-x64` assets. You can also run the **Release** workflow from the Actions tab.
+That produces `Dustan-<version>-Setup.exe`, `Dustan-<version>-win-x64.zip`, `Dustan-<version>-third-party-sources.zip`, `Dustan-<version>-linux-x64.tar.gz`, and `SHA256SUMS.txt`. You can also run the **Release** workflow from the Actions tab.

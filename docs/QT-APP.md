@@ -66,25 +66,29 @@ Local builds use the system Qt. Release archives bundle Qt instead, via `scripts
 
 The app runs natively on Wayland and on X11. Hardware video decoding uses VA-API. On Wayland it is zero-copy (`vaapi`); on X11 it copies frames back (`vaapi-copy`). The player shows which one is active in its top-right corner.
 
-## Windows build path
+## Windows build and installer path
 
-CI builds this on every push, but it hasn't been run interactively yet.
+1. Install **Visual Studio 2022** (Desktop development with C++), the **.NET 8 SDK**, **Inno Setup 6**, and **Qt 6.8 LTS → MSVC 2022 64-bit** (including **Qt Image Formats** for WebP support; Qt Quick Controls, Effects, Shapes, Dialogs and SVG are in the standard Qt 6.8 install).
+2. Fetch the pinned, SHA-256-verified media dependencies (`scripts/dependencies-windows.json`) from an *x64 Native Tools* PowerShell:
 
-1. Install **Visual Studio 2022** (Desktop development with C++), the **.NET 8 SDK**, and **Qt 6.8 LTS → MSVC 2022 64-bit** with the Qt Online Installer. Qt Quick Controls, Effects, Shapes and Dialogs are part of the default Qt Declarative install.
-2. Get **libmpv**. From an *x64 Native Tools* PowerShell, run `./scripts/fetch-libmpv-windows.ps1 -Destination C:\deps\mpv`. It downloads the latest shinchiro `mpv-dev-x86_64` build and creates the MSVC import library `mpv.lib`. It needs the GitHub CLI, signed in.
-3. Get **FFmpeg** (`ffmpeg.exe` and `ffprobe.exe`, for example the gyan.dev essentials build).
-4. Build, deploy and run from the *x64 Native Tools* prompt:
-
-```bat
-cmake -S Dustan.Qt -B build\win -G Ninja -DCMAKE_BUILD_TYPE=Release ^
-      -DCMAKE_PREFIX_PATH=C:\Qt\6.8.3\msvc2022_64 ^
-      -DMPV_DIR=C:\deps\mpv -DMPV_RUNTIME=C:\deps\mpv\libmpv-2.dll
-cmake --build build\win
-cmake --install build\win --prefix dist\Dustan      :: runs windeployqt, copies libmpv-2.dll and the bridge into bin\
-copy C:\deps\ffmpeg\bin\ffmpeg.exe dist\Dustan\bin\
-copy C:\deps\ffmpeg\bin\ffprobe.exe dist\Dustan\bin\
-dist\Dustan\bin\Dustan.exe
+```powershell
+./scripts/fetch-libmpv-windows.ps1 -Destination deps/mpv     # pinned libmpv-2.dll + Khronos vulkan-1.dll + mpv.lib
+./scripts/fetch-ffmpeg-windows.ps1 -Destination deps/ffmpeg  # pinned LGPLv3 ffmpeg.exe + ffprobe.exe
 ```
+
+3. Build the self-contained stage, generate the LibVLC `plugins.dat` cache, audit PE imports, compile `Dustan-<version>-Setup.exe` (and portable `.zip`), and run isolated verification:
+
+```powershell
+./scripts/package-windows.ps1 -Version 2.0.0 -MpvDir deps/mpv -FfmpegDir deps/ffmpeg -QtPrefix C:\Qt\6.8.3\msvc2022_64
+./scripts/verify-windows-package.ps1 -StageDir artifacts/stage-win-x64/Dustan -SetupExe artifacts/Dustan-2.0.0-Setup.exe
+```
+
+### Windows installer notes
+
+- **Offline & self-contained:** `Dustan-<version>-Setup.exe` bundles Qt/QML plugins, `opengl32sw.dll`, `d3dcompiler_47.dll`, app-local MSVC C/C++ runtime DLLs, the self-contained `.NET 8` bridge, `LibVLC` (`VideoLAN.LibVLC.Windows` with pre-generated `plugins.dat`), `libmpv-2.dll`, `vulkan-1.dll`, `ffmpeg.exe`, `ffprobe.exe`, and third-party license notices under `LICENSES\`. It never modifies `PATH`.
+- **Install modes & data preservation:** Defaults to per-user installation (`%LOCALAPPDATA%\Programs\Dustan`) without UAC elevation, with an optional all-users mode (`C:\Program Files\Dustan` via dialog or `/ALLUSERS`). Upgrades and uninstalls only touch installer-owned files inside `{app}` and preserve user settings and indexes in `%LOCALAPPDATA%\Dustan` and `HKCU\Software\Dustan`.
+- **Optional Authenticode signing:** Pass `-SignCommand` (with `$f` as the file placeholder) to `package-windows.ps1` or set `WINDOWS_SIGN_COMMAND` in GitHub Actions secrets to sign inner binaries, the uninstaller, and `Dustan-<version>-Setup.exe`. Note that Authenticode signing establishes publisher identity and lets reputation accumulate across versions, but newly issued certificates (including cloud signing services and EV certificates) do not automatically bypass initial Microsoft Defender SmartScreen warnings until download reputation builds.
+- **CI checks vs. clean Windows VM testing:** `verify-windows-package.ps1` audits PE imports (`dumpbin /dependents`) against an explicit OS-DLL allowlist and exercises silent install, launch, `ffprobe` scanning, `ffmpeg` thumbnailing, upgrade, and uninstall under a stripped `PATH` and Unicode/spaced paths. However, because CI/developer machines already have system-wide runtimes and drivers in `System32`, final release sign-off should still include offline verification in a clean Windows 10/11 VM.
 
 LibVLC for music playback comes with the bridge (the `VideoLAN.LibVLC.Windows` NuGet package). Dustan runs Qt Quick on OpenGL because libmpv renders through it, so it needs a GPU driver with desktop OpenGL 3.3 or later. On Windows, `auto-safe` hardware decoding is expected to choose D3D11VA (copy-back).
 
