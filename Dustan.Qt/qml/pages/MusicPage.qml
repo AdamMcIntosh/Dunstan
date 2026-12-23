@@ -37,7 +37,7 @@ FocusScope {
             SearchField {
                 id: searchField
                 width: Math.min(Theme.s(320), page.width * 0.3)
-                placeholder: [qsTr("Search albums"), qsTr("Search artists"), qsTr("Search songs")][page.tab]
+                placeholder: [qsTr("Search albums"), qsTr("Search artists"), qsTr("Search songs"), qsTr("Search stations")][page.tab]
                 onSearch: text => page.search = text
             }
         }
@@ -47,7 +47,7 @@ FocusScope {
             Layout.bottomMargin: Theme.s(12)
             spacing: Theme.s(12)
             Segmented {
-                options: [qsTr("Albums"), qsTr("Artists"), qsTr("Songs")]
+                options: [qsTr("Albums"), qsTr("Artists"), qsTr("Songs"), qsTr("Radio")]
                 currentIndex: page.tab
                 onActivated: index => page.setTab(index)
             }
@@ -69,6 +69,14 @@ FocusScope {
                 onClicked: app.playMusic({ source: "tracks", search: page.search, shuffle: true })
             }
             PillButton {
+                visible: page.tab === 3
+                kind: "primary"
+                compact: true
+                glyph: "plus"
+                text: qsTr("New station")
+                onClicked: app.openCreateRadio("")
+            }
+            PillButton {
                 visible: !!app.info.musicRoot
                 kind: "ghost"
                 compact: true
@@ -86,6 +94,12 @@ FocusScope {
             AlbumsView { search: page.search; sort: app.prefs.albumSort; active: page.tab === 0 }
             ArtistsView { search: page.search; active: page.tab === 1 }
             SongsView { search: page.search; active: page.tab === 2 }
+            RadioView {
+                search: page.search
+                active: page.tab === 3
+                onNewStation: app.openCreateRadio("")
+                onEditStation: station => app.openEditRadio(station)
+            }
         }
     }
 

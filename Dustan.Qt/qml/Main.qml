@@ -88,6 +88,7 @@ T.ApplicationWindow {
         property int queueLength: 0
         property int queueRevision: 0
         property real lastVolume: 0.8
+        property string station: ""
         property string engineError: ""
         readonly property bool active: track !== null
 
@@ -104,6 +105,7 @@ T.ApplicationWindow {
             if (changedTrack || index !== state.index || queueLength !== state.queueLength) queueRevision++
             index = state.index
             queueLength = state.queueLength
+            station = state.station || ""
             engineError = state.engineError || ""
         }
         function command(action) {
@@ -211,6 +213,13 @@ T.ApplicationWindow {
             else musicState.apply(result)
         })
     }
+    function playRadio(params) {
+        if (musicState.engineError) { toast(musicState.engineError, "error"); return }
+        Bridge.call("radio.play", params, (result, error) => {
+            if (error) toast(error, "error")
+            else musicState.apply(result)
+        })
+    }
     function playVideo(item, resume) {
         if (musicState.playing) musicState.command("pause")
         playerLoader.active = true
@@ -229,6 +238,8 @@ T.ApplicationWindow {
     function toast(message, kind) { toastItem.show(message, kind) }
     function editTrack(track) { tagSheet.openTrack(track) }
     function editAlbum(album) { tagSheet.openAlbum(album) }
+    function openCreateRadio(artistName) { radioSheet.openNew(artistName || "") }
+    function openEditRadio(station) { radioSheet.openEdit(station) }
 
     Component.onCompleted: {
         if (Platform.startFullScreen) showFullScreen()
@@ -318,6 +329,7 @@ T.ApplicationWindow {
 
     // ---- overlays ---------------------------------------------------------------------------------------
     EditTagsSheet { id: tagSheet }
+    CreateRadioSheet { id: radioSheet; onSaved: name => app.toast(qsTr("Saved station “%1”").arg(name), "info") }
 
     Loader {
         id: playerLoader

@@ -237,6 +237,27 @@ FocusScope {
                             Keys.onUpPressed: event => { backButton.forceActiveFocus(); event.accepted = true }
                             Keys.onDownPressed: event => { if (headerRoot.focusBelowHero()) event.accepted = true }
                         }
+                        PillButton {
+                            id: radioArtistButton
+                            glyph: "live"
+                            text: qsTr("Start radio")
+                            enabled: tracks.count > 0
+                            onActiveFocusChanged: if (activeFocus) page.ensureVisible(radioArtistButton)
+                            onClicked: page.app.playRadio({ artistId: page.artistId })
+                            Keys.onUpPressed: event => { backButton.forceActiveFocus(); event.accepted = true }
+                            Keys.onDownPressed: event => { if (headerRoot.focusBelowHero()) event.accepted = true }
+                        }
+                        PillButton {
+                            id: saveStationButton
+                            kind: "ghost"
+                            glyph: "plus"
+                            text: qsTr("Save as station")
+                            enabled: tracks.count > 0 && page.artist !== null
+                            onActiveFocusChanged: if (activeFocus) page.ensureVisible(saveStationButton)
+                            onClicked: page.app.openCreateRadio(page.artist.name)
+                            Keys.onUpPressed: event => { backButton.forceActiveFocus(); event.accepted = true }
+                            Keys.onDownPressed: event => { if (headerRoot.focusBelowHero()) event.accepted = true }
+                        }
                     }
                 }
             }

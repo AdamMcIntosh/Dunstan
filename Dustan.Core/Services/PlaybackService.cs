@@ -11,6 +11,7 @@ public sealed class PlaybackService : IPlaybackService, IDisposable
     private int _currentIndex = -1;
     private bool _shuffle;
     private RepeatMode _repeat = RepeatMode.Off;
+    private bool _reshuffleOnLoop;
     private string _libraryRoot = "";
     private bool _suppressEnded;
 
@@ -20,6 +21,7 @@ public sealed class PlaybackService : IPlaybackService, IDisposable
 
     public bool IsShuffleEnabled => _shuffle;
     public RepeatMode Repeat => _repeat;
+    public string? ActiveStationName { get; private set; }
     public TrackInfo? CurrentTrack { get; private set; }
     public IReadOnlyList<TrackInfo> Queue
     {
@@ -128,6 +130,8 @@ public sealed class PlaybackService : IPlaybackService, IDisposable
         {
             _queue.Clear();
             _queue.AddRange(tracks);
+            _reshuffleOnLoop = false;
+            ActiveStationName = null;
             RebuildOrder(keepCurrent: false);
             _currentIndex = _shuffle ? _order.IndexOf(startIndex) : startIndex;
             if (_currentIndex < 0)
@@ -136,6 +140,29 @@ public sealed class PlaybackService : IPlaybackService, IDisposable
             }
         }
 
+        _ = PlayCurrentAsync();
+    }
+
+    public void PlayRadio(IReadOnlyList<TrackInfo> tracks, string stationName)
+    {
+        if (tracks.Count == 0)
+        {
+            return;
+        }
+
+        lock (_queueLock)
+        {
+            _queue.Clear();
+            _queue.AddRange(tracks);
+            _shuffle = true;
+            _repeat = RepeatMode.Album;
+            _reshuffleOnLoop = true;
+            ActiveStationName = string.IsNullOrWhiteSpace(stationName) ? null : stationName.Trim();
+            RebuildOrder(keepCurrent: false);
+            _currentIndex = 0;
+        }
+
+        StateChanged?.Invoke(this, EventArgs.Empty);
         _ = PlayCurrentAsync();
     }
 
@@ -202,7 +229,14 @@ public sealed class PlaybackService : IPlaybackService, IDisposable
             {
                 if (_repeat == RepeatMode.Album)
                 {
-                    _currentIndex = 0;
+                    if (_shuffle && _reshuffleOnLoop && _order.Count > 1)
+                    {
+                        ReshuffleOrderAvoidingFirst(_order[_currentIndex]);
+                    }
+                    else
+                    {
+                        _currentIndex = 0;
+                    }
                 }
                 else
                 {
@@ -314,6 +348,24 @@ public sealed class PlaybackService : IPlaybackService, IDisposable
         }
     }
 
+    private void ReshuffleOrderAvoidingFirst(int lastQueueIndex)
+    {
+        var rng = Random.Shared;
+        for (var i = _order.Count - 1; i > 0; i--)
+        {
+            var j = rng.Next(i + 1);
+            (_order[i], _order[j]) = (_order[j], _order[i]);
+        }
+
+        if (_order.Count > 1 && _order[0] == lastQueueIndex)
+        {
+            var swap = rng.Next(1, _order.Count);
+            (_order[0], _order[swap]) = (_order[swap], _order[0]);
+        }
+
+        _currentIndex = 0;
+    }
+
     private async Task PlayCurrentAsync()
     {
         TrackInfo? track;
@@ -333,7 +385,7 @@ public sealed class PlaybackService : IPlaybackService, IDisposable
         {
             track.OpenFailed = true;
             TrackFailed?.Invoke(this, track);
-            Next();
+            NextSkippingFailed(track.Id);
             return;
         }
 
@@ -372,7 +424,14 @@ public sealed class PlaybackService : IPlaybackService, IDisposable
                 {
                     if (_repeat == RepeatMode.Album)
                     {
-                        _currentIndex = 0;
+                        if (_shuffle && _reshuffleOnLoop && _order.Count > 1)
+                        {
+                            ReshuffleOrderAvoidingFirst(_order[_currentIndex]);
+                        }
+                        else
+                        {
+                            _currentIndex = 0;
+                        }
                     }
                     else
                     {
@@ -426,7 +485,14 @@ public sealed class PlaybackService : IPlaybackService, IDisposable
             {
                 if (_repeat == RepeatMode.Album && _order.Count > 0)
                 {
-                    _currentIndex = 0;
+                    if (_shuffle && _reshuffleOnLoop && _order.Count > 1)
+                    {
+                        ReshuffleOrderAvoidingFirst(_order[_currentIndex]);
+                    }
+                    else
+                    {
+                        _currentIndex = 0;
+                    }
                 }
                 else
                 {

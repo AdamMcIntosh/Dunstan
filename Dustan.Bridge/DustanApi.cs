@@ -104,6 +104,28 @@ public sealed class DustanApi : IDisposable
         _host.Register("music.editTrack", p => EditTagsAsync(p, TagEditScope.Track));
         _host.Register("music.editAlbum", p => EditTagsAsync(p, TagEditScope.Album));
 
+        // Radio stations
+        _host.Register("radio.stations", p => RadioStations(Search(p)));
+        _host.Register("radio.create", p =>
+        {
+            var station = _app.Radio.Add(p.Str("name"), p.Strings("artists"));
+            _host.Emit("libraryChanged", new { kind = "radio" });
+            return Read(db => RadioStationDto(station, db, ArtistArtwork(db)));
+        });
+        _host.Register("radio.update", p =>
+        {
+            var station = _app.Radio.Update(p.Str("id"), p.Str("name"), p.Strings("artists"));
+            _host.Emit("libraryChanged", new { kind = "radio" });
+            return Read(db => RadioStationDto(station, db, ArtistArtwork(db)));
+        });
+        _host.Register("radio.remove", p =>
+        {
+            _app.Radio.Remove(p.Str("id"));
+            _host.Emit("libraryChanged", new { kind = "radio" });
+            return true;
+        });
+        _host.Register("radio.play", p => PlayRadio(p));
+
         // Music playback
         _host.Register("player.state", _ => PlayerState());
         _host.Register("player.queue", _ =>
@@ -225,7 +247,8 @@ public sealed class DustanApi : IDisposable
             videoRoot = _app.Videos.Root,
             videoRootAvailable = _app.Videos.Root.Length > 0 && Directory.Exists(_app.Videos.Root),
             counts = new { counts.tracks, counts.albums, counts.artists, videos = videos.Count,
-                unknownDurations = videos.Count(v => v.DurationSeconds < 1), channels = _app.Videos.Channels.Count },
+                unknownDurations = videos.Count(v => v.DurationSeconds < 1), channels = _app.Videos.Channels.Count,
+                stations = _app.Radio.Stations.Count },
             videoLoadError = _app.Videos.LoadError,
             musicEngineError = _engineError,
             ffprobe,
@@ -309,6 +332,82 @@ public sealed class DustanApi : IDisposable
         return PlayerState();
     }
 
+    // ---- radio ----
+
+    private static object RadioStationDto(RadioStation s, LibraryDb db, Dictionary<string, string?> artistArt)
+    {
+        var tracks = db.GetTracksForArtists(s.Artists);
+        var arts = new List<string>();
+        foreach (var name in s.Artists)
+        {
+            if (artistArt.TryGetValue(name, out var path) && ExistingFile(path) is { } valid && !arts.Contains(valid, PathSafety.Comparer))
+            {
+                arts.Add(valid);
+                if (arts.Count == 4) break;
+            }
+        }
+        return new
+        {
+            id = s.Id, name = s.Name, artists = s.Artists,
+            trackCount = tracks.Count, duration = tracks.Sum(t => t.DurationSeconds),
+            art = arts.FirstOrDefault(), arts,
+        };
+    }
+
+    private object RadioStations(string? search)
+    {
+        var list = _app.Radio.Stations;
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var q = search.Trim();
+            list = list.Where(s => s.Name.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || s.Artists.Any(a => a.Contains(q, StringComparison.OrdinalIgnoreCase))).ToList();
+        }
+        return Read(db =>
+        {
+            var art = ArtistArtwork(db);
+            return list.Select(s => RadioStationDto(s, db, art)).ToList();
+        });
+    }
+
+    private object PlayRadio(JsonElement p)
+    {
+        if (_engineError is not null) throw new BridgeException(_engineError);
+        string stationName;
+        IReadOnlyList<string> artistNames;
+        if (p.Has("id") && p.Str("id").Length > 0)
+        {
+            var station = _app.Radio.Get(p.Str("id")) ?? throw new BridgeException("This radio station was removed.");
+            stationName = station.Name;
+            artistNames = station.Artists;
+        }
+        else if (p.Has("artistId"))
+        {
+            var artist = Read(db => db.GetArtist(p.Long("artistId"))) ?? throw new BridgeException("This artist is no longer in the library.");
+            stationName = $"{artist.Name} Radio";
+            artistNames = [artist.Name];
+        }
+        else if (p.Str("artistName").Length > 0)
+        {
+            var name = p.Str("artistName").Trim();
+            stationName = $"{name} Radio";
+            artistNames = [name];
+        }
+        else
+        {
+            throw new BridgeException("Choose a radio station or artist to play.");
+        }
+
+        var tracks = Read(db => db.GetTracksForArtists(artistNames));
+        if (tracks.Count == 0) throw new BridgeException("There are no songs in your library for this station yet.");
+        lock (_playerGate)
+        {
+            if (_disposed) throw new BridgeException("Dustan is shutting down.");
+            _app.Playback.PlayRadio(tracks, stationName);
+        }
+        return PlayerState();
+    }
+
     private object StartMusicScan()
     {
         var root = _app.Settings.Current.LibraryPath;
@@ -371,7 +470,7 @@ public sealed class DustanApi : IDisposable
             playing = playback.IsPlaying, position = playback.Position.TotalSeconds, duration = playback.Duration.TotalSeconds,
             volume = playback.Volume, shuffle = playback.IsShuffleEnabled,
             repeat = playback.Repeat switch { RepeatMode.Album => "all", RepeatMode.One => "one", _ => "off" },
-            index = playback.PlayOrderIndex, queueLength = playback.Queue.Count, engineError = _engineError,
+            index = playback.PlayOrderIndex, queueLength = playback.Queue.Count, station = playback.ActiveStationName, engineError = _engineError,
         };
     }
 

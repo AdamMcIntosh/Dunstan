@@ -18,6 +18,7 @@ public sealed class AppServices
     public PlaybackService Playback { get; }
     public TagEditor Tags { get; }
     public VideoLibrary Videos { get; } = new(Path.Combine(AppPaths.DataDirectory, "videos.json"));
+    public RadioLibrary Radio { get; } = new(Path.Combine(AppPaths.DataDirectory, "radio.json"));
 
     private AppServices(IMediaEngine mediaEngine)
     {

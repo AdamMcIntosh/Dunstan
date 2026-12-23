@@ -816,6 +816,48 @@ public sealed class LibraryDb : IDisposable
         return ReadTracks(cmd);
     }
 
+    public IReadOnlyList<TrackInfo> GetTracksForArtists(IReadOnlyList<string> artistNames)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var clean = new List<string>();
+        foreach (var raw in artistNames)
+        {
+            var name = raw?.Trim() ?? "";
+            if (name.Length > 0 && seen.Add(name))
+            {
+                clean.Add(name);
+            }
+        }
+
+        if (clean.Count == 0)
+        {
+            return [];
+        }
+
+        using var cmd = GetConnection().CreateCommand();
+        var placeholders = new string[clean.Count];
+        for (var i = 0; i < clean.Count; i++)
+        {
+            var param = $"$a{i}";
+            placeholders[i] = param;
+            cmd.Parameters.AddWithValue(param, clean[i]);
+        }
+
+        var inClause = string.Join(", ", placeholders);
+        cmd.CommandText =
+            $"""
+            SELECT DISTINCT t.id, t.path, t.file_size, t.modified_utc_ticks, t.title, t.artist, t.album, t.album_artist,
+                   t.track_number, t.disc_number, t.year, t.genre, t.duration_seconds, t.album_id, t.artist_id
+            FROM tracks t
+            LEFT JOIN albums a ON a.id = t.album_id
+            WHERE t.artist COLLATE NOCASE IN ({inClause})
+               OR t.album_artist COLLATE NOCASE IN ({inClause})
+               OR a.album_artist COLLATE NOCASE IN ({inClause})
+            ORDER BY t.artist COLLATE NOCASE, t.album COLLATE NOCASE, t.disc_number, t.track_number, t.title COLLATE NOCASE;
+            """;
+        return ReadTracks(cmd);
+    }
+
     public int GetTrackCount()
     {
         using var cmd = GetConnection().CreateCommand();

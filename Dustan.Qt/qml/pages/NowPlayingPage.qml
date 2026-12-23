@@ -106,6 +106,29 @@ FocusScope {
                 Layout.preferredWidth: Math.max(art.edge, Theme.s(420))
                 Layout.topMargin: Theme.s(14)
                 spacing: Theme.s(6)
+                Rectangle {
+                    visible: page.music.station.length > 0
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.bottomMargin: Theme.s(4)
+                    implicitWidth: stationPill.implicitWidth + Theme.s(18)
+                    implicitHeight: Theme.s(26)
+                    radius: height / 2
+                    color: Theme.accentSoft
+                    Row {
+                        id: stationPill
+                        anchors.centerIn: parent
+                        spacing: Theme.s(6)
+                        Icon { anchors.verticalCenter: parent.verticalCenter; name: "live"; size: Theme.s(13); color: Theme.accent }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: page.music.station
+                            color: Theme.accent
+                            font.family: Theme.family
+                            font.pixelSize: Theme.caption
+                            font.weight: Font.DemiBold
+                        }
+                    }
+                }
                 Text {
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter

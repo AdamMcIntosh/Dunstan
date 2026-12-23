@@ -17,9 +17,11 @@ static class QtBridgeTests
         BundledToolResolution(check, temp);
         TagReaderFallback(check, temp);
         await ScannerUpgradeAndSearchAsync(check, temp);
+        RadioStations(check, temp);
         await ArtworkResizingAsync(check, temp);
         await ProtocolAsync(check);
         await BridgeProcessAsync(check, temp);
+        await RadioBridgeAsync(check, temp);
     }
 
     static VideoInfo Video(string folder, string title, double duration = 1200, string ext = ".mkv") => new()
@@ -348,6 +350,130 @@ static class QtBridgeTests
         await scanner.StartScanAsync(libRoot);
         check(last is { FilesTagged: 0, FilesSkipped: 1, Error: null },
             "Second scan skips upgraded track when unchanged");
+    }
+
+    static void RadioStations(Action<bool, string> check, string temp)
+    {
+        var statePath = Path.Combine(temp, "radio.json");
+        var lib = new RadioLibrary(statePath);
+        check(lib.Stations.Count == 0 && lib.LoadError is null, "Empty RadioLibrary starts cleanly");
+
+        var rejected = false;
+        try { lib.Add("   ", ["Grateful Dead"]); } catch (ArgumentException) { rejected = true; }
+        check(rejected, "RadioLibrary rejects blank station names");
+
+        rejected = false;
+        try { lib.Add("Empty", ["  "]); } catch (ArgumentException) { rejected = true; }
+        check(rejected, "RadioLibrary rejects stations with no artists");
+
+        var created = lib.Add("Jam Bands", ["Grateful Dead", "grateful dead", "Allman Brothers"]);
+        check(created.Artists.Count == 2 && created.Name == "Jam Bands", "RadioLibrary deduplicates artist names case-insensitively");
+
+        var reloaded = new RadioLibrary(statePath);
+        check(reloaded.Stations.Count == 1 && reloaded.Get(created.Id)?.Name == "Jam Bands", "Radio stations persist across reloads");
+
+        var updated = reloaded.Update(created.Id, "Classic Jam", ["Grateful Dead", "Phish"]);
+        check(updated.Id == created.Id && updated.CreatedUtc == created.CreatedUtc && updated.Name == "Classic Jam" && updated.Artists.SequenceEqual(["Grateful Dead", "Phish"]),
+            "RadioLibrary updates station preserving Id and CreatedUtc");
+
+        check(new RadioLibrary(statePath).Remove(created.Id) && new RadioLibrary(statePath).Stations.Count == 0,
+            "RadioLibrary removes station and persists deletion");
+
+        // Multi-artist DB query
+        using var db = new LibraryDb(Path.Combine(temp, "radio-query.db"));
+        db.Initialize();
+        var gd = db.UpsertArtist("Grateful Dead");
+        var abb = db.UpsertArtist("Allman Brothers");
+        var other = db.UpsertArtist("Other Band");
+        var guest = db.UpsertArtist("Guest");
+        var gdAlbum = db.UpsertAlbum("Europe 72", "Grateful Dead", 1972, null, Path.Combine(temp, "gd"));
+        var abbAlbum = db.UpsertAlbum("Fillmore East", "Allman Brothers", 1971, null, Path.Combine(temp, "abb"));
+        var otherAlbum = db.UpsertAlbum("Other", "Other Band", 2000, null, Path.Combine(temp, "other"));
+        db.UpsertTrack(new TrackInfo { Path = Path.Combine(temp, "gd", "1.flac"), Title = "GD 1", Artist = "Grateful Dead", Album = "Europe 72", AlbumArtist = "Grateful Dead", DurationSeconds = 300 }, gd, gdAlbum);
+        db.UpsertTrack(new TrackInfo { Path = Path.Combine(temp, "gd", "2.flac"), Title = "GD Guest", Artist = "Guest", Album = "Europe 72", AlbumArtist = "Grateful Dead", DurationSeconds = 200 }, guest, gdAlbum);
+        db.UpsertTrack(new TrackInfo { Path = Path.Combine(temp, "abb", "1.flac"), Title = "ABB 1", Artist = "Allman Brothers", Album = "Fillmore East", AlbumArtist = "Allman Brothers", DurationSeconds = 400 }, abb, abbAlbum);
+        db.UpsertTrack(new TrackInfo { Path = Path.Combine(temp, "other", "1.flac"), Title = "Other 1", Artist = "Other Band", Album = "Other", AlbumArtist = "Other Band", DurationSeconds = 180 }, other, otherAlbum);
+
+        var combined = db.GetTracksForArtists(["grateful dead", "ALLMAN BROTHERS", "Grateful Dead"]);
+        check(combined.Count == 3 && combined.Select(t => t.Title).OrderBy(x => x).SequenceEqual(["ABB 1", "GD 1", "GD Guest"]),
+            "GetTracksForArtists returns union across artists and album artists without duplicates");
+
+        // Endless shuffled playback
+        var mediaRoot = Path.Combine(temp, "radio-media");
+        Directory.CreateDirectory(mediaRoot);
+        var queueTracks = Enumerable.Range(1, 5).Select(i => new TrackInfo { Id = i, Path = Path.Combine(mediaRoot, $"{i}.mp3"), Title = $"R{i}" }).ToList();
+        using var engine = new RecordingEngine();
+        using var playback = new PlaybackService(engine);
+        playback.SetLibraryRoot(mediaRoot);
+        playback.PlayRadio(queueTracks, "Test Radio");
+        check(playback.IsShuffleEnabled && playback.Repeat == RepeatMode.Album && playback.ActiveStationName == "Test Radio",
+            "PlayRadio enables shuffle, endless repeat and records station name");
+        var lastBeforeWrap = playback.PlayOrder[4].Id;
+        for (var i = 0; i < 4; i++) playback.Next();
+        check(playback.PlayOrderIndex == 4 && playback.PlayOrder[4].Id == lastBeforeWrap, "Advancing reaches end of first radio cycle");
+        playback.Next();
+        check(playback.PlayOrderIndex == 0 && playback.PlayOrder[0].Id != lastBeforeWrap && playback.ActiveStationName == "Test Radio",
+            "Radio wraps endlessly with reshuffle and avoids repeating the last track first");
+        playback.PlayList(queueTracks, 0);
+        check(playback.ActiveStationName is null, "PlayList clears active radio station name");
+    }
+
+    static async Task RadioBridgeAsync(Action<bool, string> check, string temp)
+    {
+        var dataDir = Path.Combine(temp, "radio-bridge-data");
+        var mediaDir = Path.Combine(temp, "r-media");
+        var gdDir = Path.Combine(mediaDir, "gd");
+        var abbDir = Path.Combine(mediaDir, "abb");
+        Directory.CreateDirectory(gdDir);
+        Directory.CreateDirectory(abbDir);
+        long gdArtistId;
+        using (var db = new LibraryDb(Path.Combine(dataDir, "library.db")))
+        {
+            db.Initialize();
+            gdArtistId = db.UpsertArtist("Grateful Dead");
+            var abbId = db.UpsertArtist("Allman Brothers");
+            var gdAlbum = db.UpsertAlbum("Cornell 77", "Grateful Dead", 1977, null, gdDir);
+            var abbAlbum = db.UpsertAlbum("Live 71", "Allman Brothers", 1971, null, abbDir);
+            db.UpsertTrack(new TrackInfo { Path = Path.Combine(gdDir, "1.flac"), Title = "Scarlet", Artist = "Grateful Dead", Album = "Cornell 77", AlbumArtist = "Grateful Dead", DurationSeconds = 540 }, gdArtistId, gdAlbum);
+            db.UpsertTrack(new TrackInfo { Path = Path.Combine(abbDir, "1.flac"), Title = "Whipping Post", Artist = "Allman Brothers", Album = "Live 71", AlbumArtist = "Allman Brothers", DurationSeconds = 1380 }, abbId, abbAlbum);
+        }
+
+        await using var bridge = await BridgeProcess.StartAsync(dataDir);
+        await bridge.CallAsync("app.setMusicPath", new { path = mediaDir });
+        var created = (await bridge.CallAsync("radio.create", new { name = "Jam Radio", artists = new[] { "Grateful Dead", "Allman Brothers" } })).GetProperty("result");
+        var stationId = created.GetProperty("id").GetString()!;
+        check(created.GetProperty("trackCount").GetInt32() == 2 && created.GetProperty("duration").GetDouble() == 1920,
+            "Bridge radio.create returns track count and total duration");
+
+        var list = (await bridge.CallAsync("radio.stations", new { search = "allman" })).GetProperty("result");
+        check(list.GetArrayLength() == 1 && list[0].GetProperty("name").GetString() == "Jam Radio",
+            "Bridge radio.stations filters by artist name");
+
+        var updated = (await bridge.CallAsync("radio.update", new { id = stationId, name = "Dead Radio", artists = new[] { "Grateful Dead" } })).GetProperty("result");
+        check(updated.GetProperty("name").GetString() == "Dead Radio" && updated.GetProperty("trackCount").GetInt32() == 1,
+            "Bridge radio.update persists changes and updates counts");
+
+        var info = (await bridge.CallAsync("app.info")).GetProperty("result");
+        check(info.GetProperty("counts").GetProperty("stations").GetInt32() == 1,
+            "Bridge app.info includes saved radio station count");
+
+        // Trigger play only if LibVLC is available on the test host (CI Linux may not have it).
+        if (info.GetProperty("musicEngineError").ValueKind == JsonValueKind.Null)
+        {
+            var playRes = await bridge.CallAsync("radio.play", new { id = stationId });
+            check(!playRes.TryGetProperty("error", out _) && playRes.GetProperty("result").GetProperty("station").GetString() == "Dead Radio",
+                "Bridge radio.play starts saved station and reports station name");
+            var state = (await bridge.CallAsync("player.state")).GetProperty("result");
+            check(state.GetProperty("station").GetString() == "Dead Radio" && state.GetProperty("shuffle").GetBoolean() && state.GetProperty("repeat").GetString() == "all",
+                "Bridge player.state exposes active station, shuffle and repeat all");
+            var artistRadio = await bridge.CallAsync("radio.play", new { artistId = gdArtistId });
+            check(!artistRadio.TryGetProperty("error", out _) && artistRadio.GetProperty("result").GetProperty("station").GetString() == "Grateful Dead Radio",
+                "Bridge radio.play supports ad-hoc artist radio by artistId");
+        }
+
+        var removed = await bridge.CallAsync("radio.remove", new { id = stationId });
+        check(removed.GetProperty("result").GetBoolean() && (await bridge.CallAsync("radio.stations")).GetProperty("result").GetArrayLength() == 0,
+            "Bridge radio.remove deletes saved station");
     }
 
     static async Task ArtworkResizingAsync(Action<bool, string> check, string temp)
