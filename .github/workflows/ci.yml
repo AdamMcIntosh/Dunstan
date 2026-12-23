@@ -115,7 +115,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: windows-media-deps
-          path: .
+          path: deps
 
       - uses: jurplel/install-qt-action@v4
         with:
