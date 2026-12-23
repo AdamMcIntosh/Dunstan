@@ -173,6 +173,13 @@ FocusScope {
                         spacing: Theme.s(10)
                         PillButton { kind: "primary"; glyph: "play"; text: qsTr("Play"); onClicked: page.app.playMusic({ source: "album", id: page.albumId, shuffle: false }) }
                         PillButton { glyph: "shuffle"; text: qsTr("Shuffle"); onClicked: page.app.playMusic({ source: "album", id: page.albumId, shuffle: true }) }
+                        PillButton {
+                            kind: "ghost"
+                            glyph: "plus"
+                            text: qsTr("Add to playlist")
+                            enabled: page.album !== null && tracks.count > 0
+                            onClicked: page.app.openAddToPlaylist({ albumId: page.albumId, label: page.album.name })
+                        }
                         IconButton {
                             glyph: "edit"; tip: qsTr("Edit album tags"); diameter: Theme.s(40)
                             onClicked: if (page.album) page.app.editAlbum(page.album)
@@ -195,6 +202,8 @@ FocusScope {
             current: page.app.music.track !== null && page.app.music.track.id === model.id
             playing: page.app.music.playing
             onActivated: page.app.playMusic({ source: "album", id: page.albumId, trackId: model.id, shuffle: false })
+            canAddToPlaylist: true
+            onAddToPlaylist: page.app.openAddToPlaylist({ trackIds: [model.id], label: model.title })
             onEdit: page.app.editTrack(tracks.get(index))
         }
     }

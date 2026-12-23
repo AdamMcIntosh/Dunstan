@@ -865,6 +865,67 @@ public sealed class LibraryDb : IDisposable
         return Convert.ToInt32(cmd.ExecuteScalar());
     }
 
+    public TrackInfo? GetTrack(long id)
+    {
+        using var cmd = GetConnection().CreateCommand();
+        cmd.CommandText =
+            """
+            SELECT id, path, file_size, modified_utc_ticks, title, artist, album, album_artist,
+                   track_number, disc_number, year, genre, duration_seconds, album_id, artist_id
+            FROM tracks
+            WHERE id=$id
+            LIMIT 1;
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        return ReadTracks(cmd).FirstOrDefault();
+    }
+
+    public IReadOnlyList<TrackInfo> GetTracksByPaths(IReadOnlyList<string> paths)
+    {
+        if (paths.Count == 0)
+        {
+            return [];
+        }
+
+        var byPath = new Dictionary<string, TrackInfo>(PathSafety.Comparer);
+        const int chunkSize = 400;
+        for (var offset = 0; offset < paths.Count; offset += chunkSize)
+        {
+            var count = Math.Min(chunkSize, paths.Count - offset);
+            using var cmd = GetConnection().CreateCommand();
+            var placeholders = new string[count];
+            for (var i = 0; i < count; i++)
+            {
+                var param = $"$p{i}";
+                placeholders[i] = param;
+                cmd.Parameters.AddWithValue(param, paths[offset + i]);
+            }
+
+            cmd.CommandText =
+                $"""
+                SELECT id, path, file_size, modified_utc_ticks, title, artist, album, album_artist,
+                       track_number, disc_number, year, genre, duration_seconds, album_id, artist_id
+                FROM tracks
+                WHERE path COLLATE NOCASE IN ({string.Join(", ", placeholders)});
+                """;
+            foreach (var track in ReadTracks(cmd))
+            {
+                byPath.TryAdd(track.Path, track);
+            }
+        }
+
+        var ordered = new List<TrackInfo>(paths.Count);
+        foreach (var path in paths)
+        {
+            if (byPath.TryGetValue(path, out var track))
+            {
+                ordered.Add(track);
+            }
+        }
+
+        return ordered;
+    }
+
     private static List<AlbumInfo> ReadAlbums(SqliteCommand cmd)
     {
         var list = new List<AlbumInfo>();

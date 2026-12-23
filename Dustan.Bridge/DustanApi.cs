@@ -104,6 +104,68 @@ public sealed class DustanApi : IDisposable
         _host.Register("music.editTrack", p => EditTagsAsync(p, TagEditScope.Track));
         _host.Register("music.editAlbum", p => EditTagsAsync(p, TagEditScope.Album));
 
+        // Playlists
+        _host.Register("playlist.list", p => PlaylistList(Search(p)));
+        _host.Register("playlist.get", p => PlaylistDetail(p.Str("id")));
+        _host.Register("playlist.create", p =>
+        {
+            var initialPaths = Read(db => ResolveTrackPaths(db, p));
+            var playlist = _app.Playlists.Create(p.Str("name"), initialPaths);
+            _host.Emit("libraryChanged", new { kind = "playlist" });
+            return Read(db => PlaylistDto(playlist, db, AlbumArtwork(db)));
+        });
+        _host.Register("playlist.rename", p =>
+        {
+            var playlist = _app.Playlists.Rename(p.Str("id"), p.Str("name"));
+            _host.Emit("libraryChanged", new { kind = "playlist" });
+            return Read(db => PlaylistDto(playlist, db, AlbumArtwork(db)));
+        });
+        _host.Register("playlist.addTracks", p =>
+        {
+            var paths = Read(db => ResolveTrackPaths(db, p));
+            if (paths.Count == 0) throw new BridgeException("No songs were selected.");
+            var (playlist, added) = _app.Playlists.AddTracks(p.Str("id"), paths);
+            _host.Emit("libraryChanged", new { kind = "playlist" });
+            return new { playlist = Read(db => PlaylistDto(playlist, db, AlbumArtwork(db))), added };
+        });
+        _host.Register("playlist.removeTrack", p =>
+        {
+            var id = p.Str("id");
+            if (p.Has("trackId"))
+            {
+                var path = Read(db => db.GetTrack(p.Long("trackId"))?.Path);
+                if (path is not null) _app.Playlists.RemoveTrackPath(id, path);
+            }
+            else
+            {
+                _app.Playlists.RemoveTrackAt(id, (int)p.Long("index", -1));
+            }
+            _host.Emit("libraryChanged", new { kind = "playlist" });
+            return true;
+        });
+        _host.Register("playlist.moveTrack", p =>
+        {
+            var id = p.Str("id");
+            if (p.Has("trackId"))
+            {
+                var path = Read(db => db.GetTrack(p.Long("trackId"))?.Path);
+                if (path is not null) _app.Playlists.MoveTrackPath(id, path, (int)p.Long("delta", 0));
+            }
+            else
+            {
+                _app.Playlists.MoveTrack(id, (int)p.Long("fromIndex", -1), (int)p.Long("toIndex", -1));
+            }
+            _host.Emit("libraryChanged", new { kind = "playlist" });
+            return true;
+        });
+        _host.Register("playlist.remove", p =>
+        {
+            _app.Playlists.Remove(p.Str("id"));
+            _host.Emit("libraryChanged", new { kind = "playlist" });
+            return true;
+        });
+        _host.Register("playlist.play", p => PlayPlaylist(p));
+
         // Radio stations
         _host.Register("radio.stations", p => RadioStations(Search(p)));
         _host.Register("radio.create", p =>
@@ -248,7 +310,8 @@ public sealed class DustanApi : IDisposable
             videoRootAvailable = _app.Videos.Root.Length > 0 && Directory.Exists(_app.Videos.Root),
             counts = new { counts.tracks, counts.albums, counts.artists, videos = videos.Count,
                 unknownDurations = videos.Count(v => v.DurationSeconds < 1), channels = _app.Videos.Channels.Count,
-                stations = _app.Radio.Stations.Count },
+                stations = _app.Radio.Stations.Count,
+                playlists = _app.Playlists.Playlists.Count },
             videoLoadError = _app.Videos.LoadError,
             musicEngineError = _engineError,
             ffprobe,
@@ -315,6 +378,105 @@ public sealed class DustanApi : IDisposable
             _ => throw new BridgeException("Unknown music source."),
         });
         if (tracks.Count == 0) throw new BridgeException("There are no tracks to play.");
+        var start = 0;
+        if (p.Has("trackId"))
+        {
+            var id = p.Long("trackId");
+            start = Math.Max(0, tracks.ToList().FindIndex(t => t.Id == id));
+        }
+        lock (_playerGate)
+        {
+            if (_disposed) throw new BridgeException("Dustan is shutting down.");
+            var shuffle = p.Bool("shuffle");
+            if (shuffle != _app.Playback.IsShuffleEnabled && p.Has("shuffle")) _app.Playback.ToggleShuffle();
+            if (shuffle && !p.Has("trackId")) start = Random.Shared.Next(tracks.Count);
+            _app.Playback.PlayList(tracks, start);
+        }
+        return PlayerState();
+    }
+
+    // ---- playlists ----
+
+    private static Dictionary<long, string?> AlbumArtwork(LibraryDb db) =>
+        db.GetAlbums().ToDictionary(a => a.Id, a => a.ArtworkPath);
+
+    private static List<string> ResolveTrackPaths(LibraryDb db, JsonElement p)
+    {
+        var paths = new List<string>();
+        var trackIds = p.Longs("trackIds");
+        foreach (var id in trackIds)
+        {
+            if (db.GetTrack(id)?.Path is { Length: > 0 } path)
+                paths.Add(path);
+        }
+        if (p.Has("albumId"))
+        {
+            foreach (var track in db.GetTracksForAlbum(p.Long("albumId")))
+                paths.Add(track.Path);
+        }
+        return paths;
+    }
+
+    private static object PlaylistDto(Playlist pl, LibraryDb db, Dictionary<long, string?> albumArt)
+    {
+        var tracks = db.GetTracksByPaths(pl.TrackPaths);
+        var arts = new List<string>();
+        foreach (var track in tracks)
+        {
+            if (track.AlbumId is long albumId
+                && albumArt.TryGetValue(albumId, out var path)
+                && ExistingFile(path) is { } valid
+                && !arts.Contains(valid, PathSafety.Comparer))
+            {
+                arts.Add(valid);
+                if (arts.Count == 4) break;
+            }
+        }
+        return new
+        {
+            id = pl.Id, name = pl.Name,
+            trackCount = tracks.Count, duration = tracks.Sum(t => t.DurationSeconds),
+            art = arts.FirstOrDefault(), arts,
+        };
+    }
+
+    private object PlaylistList(string? search)
+    {
+        var list = _app.Playlists.Playlists;
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var q = search.Trim();
+            list = list.Where(pl => pl.Name.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+        return Read(db =>
+        {
+            var art = AlbumArtwork(db);
+            return list.Select(pl => PlaylistDto(pl, db, art)).ToList();
+        });
+    }
+
+    private object PlaylistDetail(string id)
+    {
+        var pl = _app.Playlists.Get(id) ?? throw new BridgeException("This playlist was removed.");
+        return Read(db =>
+        {
+            var art = AlbumArtwork(db);
+            var tracks = db.GetTracksByPaths(pl.TrackPaths);
+            return new
+            {
+                playlist = PlaylistDto(pl, db, art),
+                tracks = tracks.Select(t => TrackDto(t, t.AlbumId is long aid && art.TryGetValue(aid, out var a) ? a : null)).ToList(),
+                duration = tracks.Sum(t => t.DurationSeconds),
+            };
+        });
+    }
+
+    private object PlayPlaylist(JsonElement p)
+    {
+        if (_engineError is not null) throw new BridgeException(_engineError);
+        var pl = _app.Playlists.Get(p.Str("id")) ?? throw new BridgeException("This playlist was removed.");
+        var tracks = Read(db => db.GetTracksByPaths(pl.TrackPaths));
+        if (tracks.Count == 0) throw new BridgeException("This playlist has no songs yet.");
         var start = 0;
         if (p.Has("trackId"))
         {

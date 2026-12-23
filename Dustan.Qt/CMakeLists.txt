@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.21)
 
-project(Dustan VERSION 2.1.0 DESCRIPTION "NAS music and video player" LANGUAGES CXX)
+project(Dustan VERSION 2.2.0 DESCRIPTION "NAS music and video player" LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -92,6 +92,10 @@ qt_add_qml_module(dustan
         qml/pages/AlbumsView.qml
         qml/pages/ArtistsView.qml
         qml/pages/SongsView.qml
+        qml/pages/PlaylistsView.qml
+        qml/pages/PlaylistPage.qml
+        qml/pages/PlaylistSheet.qml
+        qml/pages/AddSongsSheet.qml
         qml/pages/RadioView.qml
         qml/pages/CreateRadioSheet.qml
         qml/pages/AlbumPage.qml

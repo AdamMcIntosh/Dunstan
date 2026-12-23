@@ -73,6 +73,8 @@ FocusScope {
                 current: view.app.music.track !== null && view.app.music.track.id === model.id
                 playing: view.app.music.playing
                 onActivated: view.app.playMusic({ source: "tracks", search: view.search, trackId: model.id, shuffle: false })
+                canAddToPlaylist: true
+                onAddToPlaylist: view.app.openAddToPlaylist({ trackIds: [model.id], label: model.title })
                 onEdit: view.app.editTrack(tracks.get(index))
                 onAlbumClicked: if (model.albumId) view.app.openAlbum(model.albumId)
             }

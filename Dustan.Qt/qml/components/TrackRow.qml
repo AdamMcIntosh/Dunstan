@@ -16,10 +16,20 @@ FocusScope {
     property bool current: false
     property bool playing: false
     property bool editable: true
+    property bool canAddToPlaylist: false
+    property bool removable: false
+    property bool canMoveUp: false
+    property bool canMoveDown: false
     property bool highlighted: false
     signal activated()
     signal edit()
+    signal addToPlaylist()
+    signal removeRequested()
+    signal moveUp()
+    signal moveDown()
     signal albumClicked()
+
+    readonly property bool rowHovered: area.containsMouse || addBtn.hovered || upBtn.hovered || downBtn.hovered || editBtn.hovered || removeBtn.hovered
 
     implicitHeight: Theme.s(showArt ? 56 : 50)
     activeFocusOnTab: false
@@ -128,14 +138,61 @@ FocusScope {
             }
         }
         IconButton {
+            id: addBtn
+            visible: row.canAddToPlaylist
+            opacity: row.rowHovered ? 1 : 0
+            glyph: "plus"
+            tip: qsTr("Add to playlist")
+            diameter: Theme.s(30)
+            iconSize: Theme.s(15)
+            focusPolicy: Qt.NoFocus
+            onClicked: row.addToPlaylist()
+        }
+        IconButton {
+            id: upBtn
+            visible: row.canMoveUp || row.canMoveDown
+            enabled: row.canMoveUp
+            opacity: row.rowHovered ? (row.canMoveUp ? 1 : 0.3) : 0
+            glyph: "chevronUp"
+            tip: qsTr("Move up")
+            diameter: Theme.s(28)
+            iconSize: Theme.s(14)
+            focusPolicy: Qt.NoFocus
+            onClicked: row.moveUp()
+        }
+        IconButton {
+            id: downBtn
+            visible: row.canMoveUp || row.canMoveDown
+            enabled: row.canMoveDown
+            opacity: row.rowHovered ? (row.canMoveDown ? 1 : 0.3) : 0
+            glyph: "chevronDown"
+            tip: qsTr("Move down")
+            diameter: Theme.s(28)
+            iconSize: Theme.s(14)
+            focusPolicy: Qt.NoFocus
+            onClicked: row.moveDown()
+        }
+        IconButton {
+            id: editBtn
             visible: row.editable
-            opacity: area.containsMouse || hovered ? 1 : 0
+            opacity: row.rowHovered ? 1 : 0
             glyph: "edit"
             tip: qsTr("Edit tags")
             diameter: Theme.s(30)
             iconSize: Theme.s(15)
             focusPolicy: Qt.NoFocus
             onClicked: row.edit()
+        }
+        IconButton {
+            id: removeBtn
+            visible: row.removable
+            opacity: row.rowHovered ? 1 : 0
+            glyph: "close"
+            tip: qsTr("Remove from playlist")
+            diameter: Theme.s(30)
+            iconSize: Theme.s(14)
+            focusPolicy: Qt.NoFocus
+            onClicked: row.removeRequested()
         }
         Text {
             Layout.preferredWidth: Theme.s(52)

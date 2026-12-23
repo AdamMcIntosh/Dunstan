@@ -201,6 +201,10 @@ T.ApplicationWindow {
         navigateKeepingStack("music")
         musicHost.item.push(artistPage, { artistId: id })
     }
+    function openPlaylist(id) {
+        navigateKeepingStack("music")
+        musicHost.item.push(playlistPage, { playlistId: id })
+    }
     function openShow(key) {
         navigateKeepingStack("videos")
         videoHost.item.push(showPage, { showKey: key })
@@ -216,6 +220,13 @@ T.ApplicationWindow {
     function playRadio(params) {
         if (musicState.engineError) { toast(musicState.engineError, "error"); return }
         Bridge.call("radio.play", params, (result, error) => {
+            if (error) toast(error, "error")
+            else musicState.apply(result)
+        })
+    }
+    function playPlaylist(params) {
+        if (musicState.engineError) { toast(musicState.engineError, "error"); return }
+        Bridge.call("playlist.play", params, (result, error) => {
             if (error) toast(error, "error")
             else musicState.apply(result)
         })
@@ -240,6 +251,10 @@ T.ApplicationWindow {
     function editAlbum(album) { tagSheet.openAlbum(album) }
     function openCreateRadio(artistName) { radioSheet.openNew(artistName || "") }
     function openEditRadio(station) { radioSheet.openEdit(station) }
+    function openCreatePlaylist(seed) { playlistSheet.openCreate(seed) }
+    function openRenamePlaylist(playlist) { playlistSheet.openRename(playlist) }
+    function openAddToPlaylist(payload) { playlistSheet.openAddTracks(payload) }
+    function openAddSongsToPlaylist(playlist) { addSongsSheet.openForPlaylist(playlist) }
 
     Component.onCompleted: {
         if (Platform.startFullScreen) showFullScreen()
@@ -268,6 +283,7 @@ T.ApplicationWindow {
 
     Component { id: albumPage; AlbumPage {} }
     Component { id: artistPage; ArtistPage {} }
+    Component { id: playlistPage; PlaylistPage {} }
     Component { id: showPage; ShowPage {} }
 
     RowLayout {
@@ -330,6 +346,8 @@ T.ApplicationWindow {
     // ---- overlays ---------------------------------------------------------------------------------------
     EditTagsSheet { id: tagSheet }
     CreateRadioSheet { id: radioSheet; onSaved: name => app.toast(qsTr("Saved station “%1”").arg(name), "info") }
+    PlaylistSheet { id: playlistSheet; onDone: msg => app.toast(msg, "info") }
+    AddSongsSheet { id: addSongsSheet; onDone: msg => app.toast(msg, "info") }
 
     Loader {
         id: playerLoader

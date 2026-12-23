@@ -3,10 +3,10 @@
 ; with optional all-users installation (C:\Program Files\Dustan) via dialog or /ALLUSERS.
 
 #ifndef AppVersion
-  #define AppVersion "2.1.0"
+  #define AppVersion "2.2.0"
 #endif
 #ifndef NumericVersion
-  #define NumericVersion "2.1.0.0"
+  #define NumericVersion "2.2.0.0"
 #endif
 #ifndef StageDir
   #define StageDir "..\..\artifacts\stage-win-x64\Dustan"

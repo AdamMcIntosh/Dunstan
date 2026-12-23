@@ -37,7 +37,7 @@ FocusScope {
             SearchField {
                 id: searchField
                 width: Math.min(Theme.s(320), page.width * 0.3)
-                placeholder: [qsTr("Search albums"), qsTr("Search artists"), qsTr("Search songs"), qsTr("Search stations")][page.tab]
+                placeholder: [qsTr("Search albums"), qsTr("Search artists"), qsTr("Search songs"), qsTr("Search playlists"), qsTr("Search stations")][page.tab]
                 onSearch: text => page.search = text
             }
         }
@@ -47,7 +47,7 @@ FocusScope {
             Layout.bottomMargin: Theme.s(12)
             spacing: Theme.s(12)
             Segmented {
-                options: [qsTr("Albums"), qsTr("Artists"), qsTr("Songs"), qsTr("Radio")]
+                options: [qsTr("Albums"), qsTr("Artists"), qsTr("Songs"), qsTr("Playlists"), qsTr("Radio")]
                 currentIndex: page.tab
                 onActivated: index => page.setTab(index)
             }
@@ -73,6 +73,14 @@ FocusScope {
                 kind: "primary"
                 compact: true
                 glyph: "plus"
+                text: qsTr("New playlist")
+                onClicked: app.openCreatePlaylist(null)
+            }
+            PillButton {
+                visible: page.tab === 4
+                kind: "primary"
+                compact: true
+                glyph: "plus"
                 text: qsTr("New station")
                 onClicked: app.openCreateRadio("")
             }
@@ -94,9 +102,15 @@ FocusScope {
             AlbumsView { search: page.search; sort: app.prefs.albumSort; active: page.tab === 0 }
             ArtistsView { search: page.search; active: page.tab === 1 }
             SongsView { search: page.search; active: page.tab === 2 }
-            RadioView {
+            PlaylistsView {
                 search: page.search
                 active: page.tab === 3
+                onNewPlaylist: app.openCreatePlaylist(null)
+                onRenamePlaylist: pl => app.openRenamePlaylist(pl)
+            }
+            RadioView {
+                search: page.search
+                active: page.tab === 4
                 onNewStation: app.openCreateRadio("")
                 onEditStation: station => app.openEditRadio(station)
             }

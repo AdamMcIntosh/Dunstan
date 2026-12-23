@@ -10,7 +10,7 @@
     <Nullable>enable</Nullable>
     <RootNamespace>Dustan.Bridge</RootNamespace>
     <AssemblyName>Dustan.Bridge</AssemblyName>
-    <Version>2.1.0</Version>
+    <Version>2.2.0</Version>
     <InvariantGlobalization>false</InvariantGlobalization>
     <IsPackable>false</IsPackable>
   </PropertyGroup>

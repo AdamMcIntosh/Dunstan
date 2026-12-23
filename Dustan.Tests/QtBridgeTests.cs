@@ -18,10 +18,12 @@ static class QtBridgeTests
         TagReaderFallback(check, temp);
         await ScannerUpgradeAndSearchAsync(check, temp);
         RadioStations(check, temp);
+        Playlists(check, temp);
         await ArtworkResizingAsync(check, temp);
         await ProtocolAsync(check);
         await BridgeProcessAsync(check, temp);
         await RadioBridgeAsync(check, temp);
+        await PlaylistBridgeAsync(check, temp);
     }
 
     static VideoInfo Video(string folder, string title, double duration = 1200, string ext = ".mkv") => new()
@@ -474,6 +476,122 @@ static class QtBridgeTests
         var removed = await bridge.CallAsync("radio.remove", new { id = stationId });
         check(removed.GetProperty("result").GetBoolean() && (await bridge.CallAsync("radio.stations")).GetProperty("result").GetArrayLength() == 0,
             "Bridge radio.remove deletes saved station");
+    }
+
+    static void Playlists(Action<bool, string> check, string temp)
+    {
+        var statePath = Path.Combine(temp, "playlists.json");
+        var lib = new PlaylistLibrary(statePath);
+        check(lib.Playlists.Count == 0 && lib.LoadError is null, "Empty PlaylistLibrary starts cleanly");
+
+        var rejected = false;
+        try { lib.Create("   "); } catch (ArgumentException) { rejected = true; }
+        check(rejected, "PlaylistLibrary rejects blank playlist names");
+
+        var p1 = Path.Combine(temp, "pl", "a.flac");
+        var p2 = Path.Combine(temp, "pl", "b.flac");
+        var p3 = Path.Combine(temp, "pl", "c.flac");
+        var created = lib.Create("Road Trip", [p1, p2, p1.ToUpperInvariant()]);
+        check(created.TrackPaths.Count == 2 && created.Name == "Road Trip", "PlaylistLibrary deduplicates paths on create");
+
+        var (afterAdd, added) = lib.AddTracks(created.Id, [p2, p3]);
+        check(added == 1 && afterAdd.TrackPaths.SequenceEqual([p1, p2, p3]), "PlaylistLibrary AddTracks appends unique paths in order");
+
+        var moved = lib.MoveTrackPath(created.Id, p3, -2);
+        check(moved.TrackPaths.SequenceEqual([p3, p1, p2]), "PlaylistLibrary MoveTrackPath reorders tracks cleanly");
+
+        moved = lib.MoveTrack(created.Id, 0, 1);
+        check(moved.TrackPaths.SequenceEqual([p1, p3, p2]), "PlaylistLibrary MoveTrack reorders by index");
+
+        var renamed = lib.Rename(created.Id, "Late Night");
+        check(renamed.Name == "Late Night" && renamed.Id == created.Id, "PlaylistLibrary Rename preserves Id");
+
+        var removedTrack = lib.RemoveTrackPath(created.Id, p3);
+        check(removedTrack.TrackPaths.SequenceEqual([p1, p2]), "PlaylistLibrary RemoveTrackPath removes matching entry");
+
+        removedTrack = lib.RemoveTrackAt(created.Id, 0);
+        check(removedTrack.TrackPaths.SequenceEqual([p2]), "PlaylistLibrary RemoveTrackAt removes by index");
+
+        var reloaded = new PlaylistLibrary(statePath);
+        check(reloaded.Get(created.Id)?.Name == "Late Night" && reloaded.Get(created.Id)!.TrackPaths.SequenceEqual([p2]),
+            "Playlists persist across reloads");
+
+        check(reloaded.Remove(created.Id) && new PlaylistLibrary(statePath).Playlists.Count == 0,
+            "PlaylistLibrary Remove deletes playlist and persists");
+
+        // DB path resolution preserves exact order and skips missing paths
+        using var db = new LibraryDb(Path.Combine(temp, "pl-query.db"));
+        db.Initialize();
+        var artistId = db.UpsertArtist("Artist");
+        var albumId = db.UpsertAlbum("Album", "Artist", 2020, null, Path.Combine(temp, "pl"));
+        db.UpsertTrack(new TrackInfo { Path = p1, Title = "One", Artist = "Artist", Album = "Album", AlbumArtist = "Artist", DurationSeconds = 120 }, artistId, albumId);
+        db.UpsertTrack(new TrackInfo { Path = p2, Title = "Two", Artist = "Artist", Album = "Album", AlbumArtist = "Artist", DurationSeconds = 180 }, artistId, albumId);
+        var resolved = db.GetTracksByPaths([p2, Path.Combine(temp, "pl", "missing.flac"), p1]);
+        check(resolved.Select(t => t.Title).SequenceEqual(["Two", "One"]),
+            "GetTracksByPaths preserves playlist order and skips missing files");
+    }
+
+    static async Task PlaylistBridgeAsync(Action<bool, string> check, string temp)
+    {
+        var dataDir = Path.Combine(temp, "pl-bridge-data");
+        var mediaDir = Path.Combine(temp, "pl-media");
+        Directory.CreateDirectory(mediaDir);
+        long albumId, t1, t2, t3;
+        using (var db = new LibraryDb(Path.Combine(dataDir, "library.db")))
+        {
+            db.Initialize();
+            var artistId = db.UpsertArtist("Test Artist");
+            albumId = db.UpsertAlbum("Test Album", "Test Artist", 2022, null, mediaDir);
+            db.UpsertTrack(new TrackInfo { Path = Path.Combine(mediaDir, "1.flac"), Title = "Track A", Artist = "Test Artist", Album = "Test Album", AlbumArtist = "Test Artist", DurationSeconds = 100 }, artistId, albumId);
+            db.UpsertTrack(new TrackInfo { Path = Path.Combine(mediaDir, "2.flac"), Title = "Track B", Artist = "Test Artist", Album = "Test Album", AlbumArtist = "Test Artist", DurationSeconds = 200 }, artistId, albumId);
+            db.UpsertTrack(new TrackInfo { Path = Path.Combine(mediaDir, "3.flac"), Title = "Track C", Artist = "Test Artist", Album = "Test Album", AlbumArtist = "Test Artist", DurationSeconds = 300 }, artistId, albumId);
+            var all = db.GetTracks();
+            t1 = all.Single(t => t.Title == "Track A").Id;
+            t2 = all.Single(t => t.Title == "Track B").Id;
+            t3 = all.Single(t => t.Title == "Track C").Id;
+        }
+
+        await using var bridge = await BridgeProcess.StartAsync(dataDir);
+        await bridge.CallAsync("app.setMusicPath", new { path = mediaDir });
+
+        var created = (await bridge.CallAsync("playlist.create", new { name = "Favorites", trackIds = new[] { t1, t2 } })).GetProperty("result");
+        var plId = created.GetProperty("id").GetString()!;
+        check(created.GetProperty("trackCount").GetInt32() == 2 && created.GetProperty("duration").GetDouble() == 300,
+            "Bridge playlist.create stores tracks and returns count/duration");
+
+        var list = (await bridge.CallAsync("playlist.list", new { search = "fav" })).GetProperty("result");
+        check(list.GetArrayLength() == 1 && list[0].GetProperty("name").GetString() == "Favorites",
+            "Bridge playlist.list filters by name");
+
+        var addRes = (await bridge.CallAsync("playlist.addTracks", new { id = plId, albumId })).GetProperty("result");
+        check(addRes.GetProperty("added").GetInt32() == 1 && addRes.GetProperty("playlist").GetProperty("trackCount").GetInt32() == 3,
+            "Bridge playlist.addTracks appends unique tracks from whole album");
+
+        await bridge.CallAsync("playlist.moveTrack", new { id = plId, trackId = t3, delta = -2 });
+        var detail = (await bridge.CallAsync("playlist.get", new { id = plId })).GetProperty("result");
+        var order = detail.GetProperty("tracks").EnumerateArray().Select(t => t.GetProperty("title").GetString()).ToList();
+        check(order.SequenceEqual(["Track C", "Track A", "Track B"]), "Bridge playlist.moveTrack persists new order");
+
+        await bridge.CallAsync("playlist.removeTrack", new { id = plId, trackId = t1 });
+        detail = (await bridge.CallAsync("playlist.get", new { id = plId })).GetProperty("result");
+        check(detail.GetProperty("tracks").GetArrayLength() == 2, "Bridge playlist.removeTrack removes track");
+
+        var renamed = (await bridge.CallAsync("playlist.rename", new { id = plId, name = "Top Picks" })).GetProperty("result");
+        check(renamed.GetProperty("name").GetString() == "Top Picks", "Bridge playlist.rename updates name");
+
+        var info = (await bridge.CallAsync("app.info")).GetProperty("result");
+        check(info.GetProperty("counts").GetProperty("playlists").GetInt32() == 1, "Bridge app.info includes playlist count");
+
+        if (info.GetProperty("musicEngineError").ValueKind == JsonValueKind.Null)
+        {
+            var playRes = await bridge.CallAsync("playlist.play", new { id = plId, shuffle = false });
+            check(!playRes.TryGetProperty("error", out _) && playRes.GetProperty("result").GetProperty("queueLength").GetInt32() == 2,
+                "Bridge playlist.play loads playlist tracks into playback queue");
+        }
+
+        var removed = await bridge.CallAsync("playlist.remove", new { id = plId });
+        check(removed.GetProperty("result").GetBoolean() && (await bridge.CallAsync("playlist.list")).GetProperty("result").GetArrayLength() == 0,
+            "Bridge playlist.remove deletes playlist");
     }
 
     static async Task ArtworkResizingAsync(Action<bool, string> check, string temp)
