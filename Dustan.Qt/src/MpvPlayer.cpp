@@ -177,6 +177,7 @@ MpvPlayer::MpvPlayer(QQuickItem *parent)
         {"terminal", "no"},
         {"msg-level", "all=warn"},
         {"audio-client-name", "Dustan"},
+        {"audio-fallback-to-null", "yes"},
         {"ytdl", "no"},
         {"sub-auto", "fuzzy"},      // Pick up subtitle files beside the video, as VLC did.
         {"sub-font-size", "38"},

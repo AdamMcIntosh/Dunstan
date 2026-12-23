@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   SPDX-License-Identifier: GPL-3.0-or-later
   Verifies the Dustan Windows deployment stage and (unless -StageOnly is passed)
@@ -437,7 +437,7 @@ Bonjour Dustan subtitle verification line.
             }
         }
         Assert-True $musicPlayed "Bundled LibVLC decoded and started playing music audio track"
-        $null = Send-BridgeRpc -Id 5 -Method "music.command" -Params @{ action = "pause" }
+        $null = Send-BridgeRpc -Id 5 -Method "player.command" -Params @{ action = "pause" }
 
         # Scan video library & create Live TV channel
         $scanReply = Send-BridgeRpc -Id 6 -Method "video.scan" -Params @{ path = (Join-Path $testRoot "Media Library Vidéos") }
@@ -507,7 +507,7 @@ Bonjour Dustan subtitle verification line.
         Assert-True (-not $vObj.PSObject.Properties["error"] -and $vObj.seekOk -eq $true -and $vObj.stillPlaying -eq $true) `
             "Playback [$Label] decoded, seeked (pos=$($vObj.positionAfterSeek)s), and stayed playing ($($vObj.videoInfo))"
         Assert-True ($vObj.audioSwitchOk -eq $true -and $vObj.subtitleSelectOk -eq $true) `
-            "Playback [$Label] switched audio tracks ($($vObj.audioTracks -join ', ')) and selected subtitles ($($vObj.subtitleTracks -join ', '))"
+            "Playback [$Label] switched audio tracks ($($vObj.audioTracks -join ', '), audioSwitchOk=$($vObj.audioSwitchOk)) and selected subtitles ($($vObj.subtitleTracks -join ', '), subtitleSelectOk=$($vObj.subtitleSelectOk))"
         Assert-True (Test-Path (Join-Path $shotsDir "verify-1.png")) `
             "Playback [$Label] rendered and captured OpenGL FBO frame (verify-1.png)"
         return $vObj
