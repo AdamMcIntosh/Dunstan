@@ -46,7 +46,7 @@ jobs:
           sudo apt-get install -y gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix \
             binutils-mingw-w64-x86-64 nasm pkg-config cmake ninja-build meson \
             python3-jinja2 python3-packaging gperf bison flex
-          ./scripts/build-windows-media-deps.sh \
+          bash ./scripts/build-windows-media-deps.sh \
             --source-dir deps/media-src \
             --mpv-out deps/mpv \
             --ffmpeg-out deps/ffmpeg
@@ -151,7 +151,7 @@ jobs:
       - name: Build and package archive (Linux)
         if: runner.os != 'Windows'
         shell: bash
-        run: ./scripts/package-qt.sh "${{ steps.version.outputs.value }}"
+        run: bash ./scripts/package-qt.sh "${{ steps.version.outputs.value }}"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -166,7 +166,7 @@ jobs:
   github-release:
     name: GitHub Release
     needs: publish
-    if: ${{ always() && !cancelled() }}
+    if: ${{ always() && !cancelled() && needs.publish.result != 'skipped' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
