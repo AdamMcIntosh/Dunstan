@@ -15,6 +15,8 @@ static class QtBridgeTests
         PlaybackOrder(check, temp);
         ArtistCredits(check, temp);
         BundledToolResolution(check, temp);
+        TagReaderFallback(check, temp);
+        await ScannerUpgradeAndSearchAsync(check, temp);
         await ArtworkResizingAsync(check, temp);
         await ProtocolAsync(check);
         await BridgeProcessAsync(check, temp);
@@ -185,6 +187,167 @@ static class QtBridgeTests
         {
             Environment.CurrentDirectory = originalCwd;
         }
+    }
+
+    static void TagReaderFallback(Action<bool, string> check, string temp)
+    {
+        var libRoot = Path.Combine(temp, "tag-lib-root");
+        Directory.CreateDirectory(libRoot);
+
+        // 1. Untagged FLAC with sibling Charlie Miller .txt info file
+        var gdDir = Path.Combine(libRoot, "GD", "gd70-10-04.sf.multitracks.dalton.miller.flac1648");
+        Directory.CreateDirectory(gdDir);
+        File.WriteAllText(Path.Combine(gdDir, "gd70-10-04.txt"),
+            "Grateful Dead - October 4, 1970\nWinterland Arena - San Francisco, CA\n\nSet 1:\n01 - Cold Rain And Snow\n");
+        var gdFile = Path.Combine(gdDir, "01 Cold Rain And Snow.flac");
+        File.WriteAllText(gdFile, "not a real flac");
+        var gdTrack = TagReader.Read(gdFile, 15, 100, libRoot);
+        check(gdTrack.Artist == "Grateful Dead"
+              && gdTrack.AlbumArtist == "Grateful Dead"
+              && gdTrack.Album == "1970-10-04 Winterland Arena - San Francisco, CA"
+              && gdTrack.Year == 1970
+              && gdTrack.TrackNumber == 1
+              && gdTrack.Title == "Cold Rain And Snow",
+            "TagReader infers Grateful Dead show metadata from sibling .txt file and filename");
+
+        // 2. Folder named "Artist - Album" with year, no .txt
+        var dashDir = Path.Combine(libRoot, "Grateful Dead - Rocking The Cradle_ Egypt 1978");
+        Directory.CreateDirectory(dashDir);
+        var dashFile = Path.Combine(dashDir, "01. Jack Straw.m4a");
+        File.WriteAllText(dashFile, "not a real m4a");
+        var dashTrack = TagReader.Read(dashFile, 14, 100, libRoot);
+        check(dashTrack.Artist == "Grateful Dead"
+              && dashTrack.Album == "Rocking The Cradle_ Egypt 1978"
+              && dashTrack.TrackNumber == 1
+              && dashTrack.Title == "Jack Straw",
+            "TagReader infers Artist/Album from 'Artist - Album' folder name");
+
+        // 3. Parent artist folder + leading year album folder
+        var yearDir = Path.Combine(libRoot, "Ted Nugent", "1976 - High Voltage");
+        Directory.CreateDirectory(yearDir);
+        var yearFile = Path.Combine(yearDir, "02 Song.mp3");
+        File.WriteAllText(yearFile, "not a real mp3");
+        var yearTrack = TagReader.Read(yearFile, 14, 100, libRoot);
+        check(yearTrack.Artist == "Ted Nugent"
+              && yearTrack.Album == "High Voltage"
+              && yearTrack.Year == 1976
+              && yearTrack.TrackNumber == 2
+              && yearTrack.Title == "Song",
+            "TagReader infers Artist from parent folder and Year/Album from leading-year folder");
+
+        // 4. Loose file directly in library root must NOT use root folder name
+        var looseFile = Path.Combine(libRoot, "loose.flac");
+        File.WriteAllText(looseFile, "not a real flac");
+        var looseTrack = TagReader.Read(looseFile, 15, 100, libRoot);
+        check(looseTrack.Artist == "Unknown Artist" && looseTrack.Album == "Unknown Album",
+            "TagReader does not use library root folder name as Artist or Album");
+
+        // 5. Embedded tags always override folder/txt fallback (synthetic TagLib-readable WAV? No, verify helper + real FLAC? Skip binary fixture, use a real minimal ID3v2 MP3)
+        var taggedDir = Path.Combine(libRoot, "Wrong Artist - Wrong Album");
+        Directory.CreateDirectory(taggedDir);
+        var taggedMp3 = Path.Combine(taggedDir, "09 Wrong Title.mp3");
+        File.WriteAllBytes(taggedMp3, CreateMinimalMp3WithId3v2("Real Title", "Real Artist", "Real Album", "Real Album Artist", 2021, 3));
+        var taggedTrack = TagReader.Read(taggedMp3, new FileInfo(taggedMp3).Length, 100, libRoot);
+        check(taggedTrack.Artist == "Real Artist"
+              && taggedTrack.AlbumArtist == "Real Album Artist"
+              && taggedTrack.Album == "Real Album"
+              && taggedTrack.Title == "Real Title"
+              && taggedTrack.Year == 2021
+              && taggedTrack.TrackNumber == 3,
+            "Embedded tags always override folder and filename fallback");
+    }
+
+    static byte[] CreateMinimalMp3WithId3v2(string title, string artist, string album, string albumArtist, int year, int track)
+    {
+        static byte[] Frame(string id, string value)
+        {
+            var payload = System.Text.Encoding.UTF8.GetBytes(value);
+            var body = new byte[1 + payload.Length];
+            body[0] = 3; // UTF-8
+            payload.CopyTo(body, 1);
+            var frame = new byte[10 + body.Length];
+            System.Text.Encoding.ASCII.GetBytes(id).CopyTo(frame, 0);
+            frame[4] = (byte)((body.Length >> 24) & 0xFF);
+            frame[5] = (byte)((body.Length >> 16) & 0xFF);
+            frame[6] = (byte)((body.Length >> 8) & 0xFF);
+            frame[7] = (byte)(body.Length & 0xFF);
+            body.CopyTo(frame, 10);
+            return frame;
+        }
+
+        var frames = new List<byte>();
+        frames.AddRange(Frame("TIT2", title));
+        frames.AddRange(Frame("TPE1", artist));
+        frames.AddRange(Frame("TPE2", albumArtist));
+        frames.AddRange(Frame("TALB", album));
+        frames.AddRange(Frame("TDRC", year.ToString()));
+        frames.AddRange(Frame("TRCK", track.ToString()));
+
+        var size = frames.Count;
+        var header = new byte[]
+        {
+            (byte)'I', (byte)'D', (byte)'3', 4, 0, 0,
+            (byte)((size >> 21) & 0x7F),
+            (byte)((size >> 14) & 0x7F),
+            (byte)((size >> 7) & 0x7F),
+            (byte)(size & 0x7F),
+        };
+        // Minimal MPEG-1 Layer III silent frame (128kbps, 44.1kHz -> 417 bytes)
+        var mp3Frame = new byte[417];
+        mp3Frame[0] = 0xFF; mp3Frame[1] = 0xFB; mp3Frame[2] = 0x90; mp3Frame[3] = 0x00;
+
+        var result = new byte[header.Length + frames.Count + mp3Frame.Length];
+        header.CopyTo(result, 0);
+        frames.CopyTo(result, header.Length);
+        mp3Frame.CopyTo(result, header.Length + frames.Count);
+        return result;
+    }
+
+    static async Task ScannerUpgradeAndSearchAsync(Action<bool, string> check, string temp)
+    {
+        var libRoot = Path.Combine(temp, "scan-upgrade-lib");
+        var showDir = Path.Combine(libRoot, "GD", "gd90-06-08.sacramento.nak.akg.miller.flac24");
+        Directory.CreateDirectory(showDir);
+        File.WriteAllText(Path.Combine(showDir, "gd90-06-08.txt"),
+            "Grateful Dead - June 8, 1990\nCal Expo Amphitheatre - Sacramento, CA\n\nSet 1:\n01 - Cold Rain And Snow\n");
+        var flacPath = Path.Combine(showDir, "01 Cold Rain And Snow.flac");
+        File.WriteAllText(flacPath, "untagged audio placeholder");
+        var fi = new FileInfo(flacPath);
+
+        using var db = new LibraryDb(Path.Combine(temp, "scan-upgrade.db"));
+        db.Initialize();
+        var unknownArtistId = db.UpsertArtist("Unknown Artist");
+        var unknownAlbumId = db.UpsertAlbum("Unknown Album", "Unknown Artist", 0, null, showDir);
+        db.UpsertTrack(new TrackInfo
+        {
+            Path = flacPath,
+            FileSize = fi.Length,
+            ModifiedUtcTicks = fi.LastWriteTimeUtc.Ticks,
+            Title = "01 Cold Rain And Snow",
+            Artist = "Unknown Artist",
+            Album = "Unknown Album",
+            AlbumArtist = "Unknown Artist",
+        }, unknownArtistId, unknownAlbumId);
+
+        var scanner = new LibraryScanner(db);
+        ScanProgress? last = null;
+        scanner.ProgressChanged += (_, p) => { if (p.IsComplete) last = p; };
+        await scanner.StartScanAsync(libRoot);
+        check(last is { FilesTagged: 1, FilesSkipped: 0, Error: null },
+            "Scanner upgrades existing Unknown Artist/Album track even when size and mtime match");
+
+        var upgraded = db.GetTracks().Single();
+        check(upgraded.Artist == "Grateful Dead" && upgraded.Album == "1990-06-08 Cal Expo Amphitheatre - Sacramento, CA" && upgraded.Year == 1990,
+            "Upgraded track stores inferred Artist, Album and Year");
+
+        check(db.GetAlbums("sacramento").Count == 1 && db.GetTracks("gd90-06-08").Count == 1,
+            "Album and track search match folder_path and path");
+
+        // Second scan skips unchanged upgraded track
+        last = null;
+        await scanner.StartScanAsync(libRoot);
+        check(last is { FilesTagged: 0, FilesSkipped: 1, Error: null },
+            "Second scan skips upgraded track when unchanged");
     }
 
     static async Task ArtworkResizingAsync(Action<bool, string> check, string temp)

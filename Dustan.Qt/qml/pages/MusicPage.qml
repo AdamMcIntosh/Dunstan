@@ -68,6 +68,15 @@ FocusScope {
                 text: qsTr("Shuffle all")
                 onClicked: app.playMusic({ source: "tracks", search: page.search, shuffle: true })
             }
+            PillButton {
+                visible: !!app.info.musicRoot
+                kind: "ghost"
+                compact: true
+                glyph: "refresh"
+                text: app.musicScanning ? qsTr("Scanning…") : qsTr("Rescan")
+                enabled: !app.musicScanning
+                onClicked: app.startMusicScan(true)
+            }
         }
 
         StackLayout {

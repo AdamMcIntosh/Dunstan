@@ -11,16 +11,22 @@ FocusScope {
     readonly property var info: app.info
     readonly property var counts: info.counts || ({})
 
-    property bool musicScanning: false
-    property var musicProgress: null
+    readonly property bool musicScanning: app.musicScanning
+    readonly property var musicProgress: app.musicScanProgress
     property string musicMessage: ""
     property bool videoScanning: false
     property string videoMessage: ""
 
+    Component.onCompleted: {
+        musicPath.text = info.musicRoot || ""
+        videoPath.text = info.videoRoot || ""
+        videoScanning = !!info.videoScanning
+        app.refreshInfo()
+    }
+
     onInfoChanged: {
         if (!musicPath.input.activeFocus) musicPath.text = info.musicRoot || ""
         if (!videoPath.input.activeFocus) videoPath.text = info.videoRoot || ""
-        musicScanning = !!info.musicScanning
         videoScanning = !!info.videoScanning
     }
 
@@ -28,8 +34,6 @@ FocusScope {
         target: Bridge
         function onEvent(name, data) {
             if (name === "musicScan") {
-                page.musicProgress = data
-                page.musicScanning = !data.complete
                 if (data.complete) page.musicMessage = data.error ? qsTr("Scan finished with problems: %1").arg(data.error) : qsTr("Scan complete. Unchanged files were skipped.")
             } else if (name === "videoScan") {
                 page.videoScanning = data.state === "running"
@@ -40,19 +44,14 @@ FocusScope {
 
     function scanMusic(saveFirst) {
         musicMessage = ""
-        const start = () => Bridge.call("music.scan", {}, (r, error) => {
-            if (error) { musicMessage = error; return }
-            musicScanning = true
-            musicProgress = null
-        })
         if (saveFirst) {
             Bridge.call("app.setMusicPath", { path: musicPath.text }, (path, error) => {
                 if (error) { musicMessage = error; return }
                 musicPath.text = path
                 app.refreshInfo()
-                start()
+                app.startMusicScan(true)
             })
-        } else start()
+        } else app.startMusicScan(true)
     }
     function scanVideos() {
         videoMessage = ""

@@ -43,12 +43,34 @@ T.ApplicationWindow {
 
     // ---- library summary ---------------------------------------------------------------------------
     property var info: ({})
+    property bool musicScanning: false
+    property var musicScanProgress: null
+    property bool didAutoScanMusic: false
+    property bool userTriggeredMusicScan: false
     signal libraryChanged(string kind)
+    function startMusicScan(userTriggered) {
+        Bridge.call("music.scan", {}, (r, error) => {
+            if (error) {
+                if (userTriggered) app.toast(error, "error")
+                return
+            }
+            app.musicScanning = true
+            app.musicScanProgress = null
+            app.userTriggeredMusicScan = !!userTriggered
+        })
+    }
     function refreshInfo() {
         Bridge.call("app.info", {}, (result, error) => {
             if (error) return
             app.info = result
+            app.musicScanning = !!result.musicScanning
+            if (result.lastMusicScan && !app.musicScanProgress) app.musicScanProgress = result.lastMusicScan
             Platform.setDataDirectory(result.dataDirectory)
+            if (!app.didAutoScanMusic && result.musicRoot && result.musicRootAvailable && !result.musicScanning
+                && Platform.tourDirectory.length === 0 && Platform.verifyFiles.length === 0) {
+                app.didAutoScanMusic = true
+                app.startMusicScan(false)
+            }
         })
     }
 
@@ -127,6 +149,20 @@ T.ApplicationWindow {
                 if (!seekGuard.running) { musicState.position = data.position; musicState.duration = data.duration }
                 break
             case "trackFailed": app.toast(qsTr("Couldn't play “%1”. Skipping to the next track.").arg(data.title), "error"); break
+            case "musicScan":
+                app.musicScanProgress = data
+                app.musicScanning = !data.complete
+                if (data.complete) {
+                    if (data.error && app.userTriggeredMusicScan) app.toast(data.error, "error")
+                    else if (!data.error && (data.tagged > 0 || data.removed > 0)) {
+                        const parts = []
+                        if (data.tagged > 0) parts.push(qsTr("%1 updated").arg(data.tagged))
+                        if (data.removed > 0) parts.push(qsTr("%1 removed").arg(data.removed))
+                        app.toast(qsTr("Music library updated (%1)").arg(parts.join(", ")), "info")
+                    }
+                    app.userTriggeredMusicScan = false
+                }
+                break
             case "libraryChanged": app.refreshInfo(); app.libraryChanged(data.kind); break
             }
         }

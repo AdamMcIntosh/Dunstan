@@ -83,8 +83,9 @@ public sealed class LibraryScanner
         {
             var existing = _db.GetTrackFingerprints();
             var seenPaths = new HashSet<string>(PathSafety.Comparer);
+            var folderCache = new Dictionary<string, TagReader.FolderFallback?>(PathSafety.Comparer);
 
-            foreach (var filePath in EnumerateAudioFiles(libraryRoot, token))
+            foreach (var (filePath, size, mtime) in EnumerateAudioFiles(libraryRoot, token))
             {
                 token.ThrowIfCancellationRequested();
                 filesSeen++;
@@ -93,19 +94,16 @@ public sealed class LibraryScanner
 
                 try
                 {
-                    var info = new FileInfo(filePath);
-                    var mtime = info.LastWriteTimeUtc.Ticks;
-                    var size = info.Length;
-
                     if (existing.TryGetValue(filePath, out var fingerprint)
                         && fingerprint.Size == size
-                        && fingerprint.Mtime == mtime)
+                        && fingerprint.Mtime == mtime
+                        && !NeedsFallbackUpgrade(fingerprint, filePath, libraryRoot, folderCache))
                     {
                         filesSkipped++;
                         continue;
                     }
 
-                    var track = TagReader.Read(filePath, size, mtime);
+                    var track = TagReader.Read(filePath, size, mtime, libraryRoot, folderCache);
                     var artistName = string.IsNullOrWhiteSpace(track.Artist) ? "Unknown Artist" : track.Artist;
                     var albumArtist = string.IsNullOrWhiteSpace(track.AlbumArtist) ? artistName : track.AlbumArtist;
                     var albumName = string.IsNullOrWhiteSpace(track.Album) ? "Unknown Album" : track.Album;
@@ -129,6 +127,10 @@ public sealed class LibraryScanner
                     }
 
                     var artistId = _db.UpsertArtist(artistName);
+                    if (!string.Equals(albumArtist, artistName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _db.UpsertArtist(albumArtist);
+                    }
                     var albumId = _db.UpsertAlbum(albumName, albumArtist, track.Year, artworkPath, trackFolder);
                     track = new TrackInfo
                     {
@@ -183,7 +185,33 @@ public sealed class LibraryScanner
         }
     }
 
-    private static IEnumerable<string> EnumerateAudioFiles(string root, CancellationToken token)
+    private static bool NeedsFallbackUpgrade(
+        LibraryDb.TrackFingerprint fingerprint,
+        string filePath,
+        string libraryRoot,
+        IDictionary<string, TagReader.FolderFallback?> folderCache)
+    {
+        var artistUnknown = string.IsNullOrWhiteSpace(fingerprint.Artist)
+            || string.Equals(fingerprint.Artist, "Unknown Artist", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(fingerprint.AlbumArtist, "Unknown Artist", StringComparison.OrdinalIgnoreCase);
+        var albumUnknown = string.IsNullOrWhiteSpace(fingerprint.Album)
+            || string.Equals(fingerprint.Album, "Unknown Album", StringComparison.OrdinalIgnoreCase);
+        if (!artistUnknown && !albumUnknown)
+        {
+            return false;
+        }
+
+        return TagReader.CanImproveUnknown(
+            filePath,
+            libraryRoot,
+            artistUnknown ? "Unknown Artist" : fingerprint.Artist,
+            albumUnknown ? "Unknown Album" : fingerprint.Album,
+            folderCache);
+    }
+
+    private static IEnumerable<(string Path, long Size, long MtimeUtcTicks)> EnumerateAudioFiles(
+        string root,
+        CancellationToken token)
     {
         var pending = new Stack<string>();
         var visited = new HashSet<string>(PathSafety.Comparer);
@@ -203,10 +231,10 @@ public sealed class LibraryScanner
             token.ThrowIfCancellationRequested();
             var dir = pending.Pop();
 
-            IEnumerable<string> entries;
+            IEnumerable<FileSystemInfo> entries;
             try
             {
-                entries = Directory.EnumerateFileSystemEntries(dir);
+                entries = new DirectoryInfo(dir).EnumerateFileSystemInfos();
             }
             catch
             {
@@ -216,18 +244,12 @@ public sealed class LibraryScanner
             foreach (var entry in entries)
             {
                 token.ThrowIfCancellationRequested();
-                string? attributesError = null;
-                FileAttributes attrs = 0;
+                FileAttributes attrs;
                 try
                 {
-                    attrs = File.GetAttributes(entry);
+                    attrs = entry.Attributes;
                 }
-                catch (Exception ex)
-                {
-                    attributesError = ex.Message;
-                }
-
-                if (attributesError is not null)
+                catch
                 {
                     continue;
                 }
@@ -242,7 +264,7 @@ public sealed class LibraryScanner
                     string canon;
                     try
                     {
-                        canon = Path.GetFullPath(entry);
+                        canon = Path.GetFullPath(entry.FullName);
                     }
                     catch
                     {
@@ -254,14 +276,25 @@ public sealed class LibraryScanner
                         continue;
                     }
 
-                    pending.Push(entry);
+                    pending.Push(entry.FullName);
                     continue;
                 }
 
-                var ext = Path.GetExtension(entry);
-                if (AudioExtensions.Contains(ext))
+                if (entry is FileInfo fi && AudioExtensions.Contains(fi.Extension))
                 {
-                    yield return entry;
+                    long size;
+                    long mtime;
+                    try
+                    {
+                        size = fi.Length;
+                        mtime = fi.LastWriteTimeUtc.Ticks;
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+
+                    yield return (fi.FullName, size, mtime);
                 }
             }
         }

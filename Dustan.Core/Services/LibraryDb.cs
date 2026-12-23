@@ -239,15 +239,29 @@ public sealed class LibraryDb : IDisposable
         return _connection;
     }
 
-    public Dictionary<string, (long Id, long Size, long Mtime)> GetTrackFingerprints()
+    public sealed record TrackFingerprint(
+        long Id,
+        long Size,
+        long Mtime,
+        string Artist,
+        string Album,
+        string AlbumArtist);
+
+    public Dictionary<string, TrackFingerprint> GetTrackFingerprints()
     {
-        var result = new Dictionary<string, (long, long, long)>(PathSafety.Comparer);
+        var result = new Dictionary<string, TrackFingerprint>(PathSafety.Comparer);
         using var cmd = GetConnection().CreateCommand();
-        cmd.CommandText = "SELECT id, path, file_size, modified_utc_ticks FROM tracks;";
+        cmd.CommandText = "SELECT id, path, file_size, modified_utc_ticks, artist, album, album_artist FROM tracks;";
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
         {
-            result[reader.GetString(1)] = (reader.GetInt64(0), reader.GetInt64(2), reader.GetInt64(3));
+            result[reader.GetString(1)] = new TrackFingerprint(
+                reader.GetInt64(0),
+                reader.GetInt64(2),
+                reader.GetInt64(3),
+                reader.GetString(4),
+                reader.GetString(5),
+                reader.GetString(6));
         }
 
         return result;
@@ -563,7 +577,7 @@ public sealed class LibraryDb : IDisposable
                 SELECT a.id, a.name, a.album_artist, a.year, a.artwork_path,
                        (SELECT COUNT(*) FROM tracks t WHERE t.album_id = a.id) AS track_count
                 FROM albums a
-                WHERE a.name LIKE $q OR a.album_artist LIKE $q
+                WHERE a.name LIKE $q OR a.album_artist LIKE $q OR a.folder_path LIKE $q
                 ORDER BY a.album_artist COLLATE NOCASE, a.name COLLATE NOCASE, a.folder_path COLLATE NOCASE;
                 """;
             cmd.Parameters.AddWithValue("$q", $"%{search.Trim()}%");
@@ -760,7 +774,7 @@ public sealed class LibraryDb : IDisposable
                 SELECT id, path, file_size, modified_utc_ticks, title, artist, album, album_artist,
                        track_number, disc_number, year, genre, duration_seconds, album_id, artist_id
                 FROM tracks
-                WHERE title LIKE $q OR artist LIKE $q OR album LIKE $q
+                WHERE title LIKE $q OR artist LIKE $q OR album LIKE $q OR path LIKE $q
                 ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE, disc_number, track_number, title COLLATE NOCASE;
                 """;
             cmd.Parameters.AddWithValue("$q", $"%{search.Trim()}%");
